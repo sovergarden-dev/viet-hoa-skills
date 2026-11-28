@@ -111,16 +111,18 @@ def main() -> int:
                 if sanitize_file(path):
                     files_fixed += 1
 
-    # Check SKILL.md sizes
-    print("\n=== SKILL.md Size & Budget Audit ===")
+    # Check SKILL.md sizes and per-skill file count budget
+    print("\n=== SKILL.md Size & File Count Budget Audit ===")
     for skill_dir in SKILLS_DIR.iterdir():
         if not skill_dir.is_dir():
             continue
         skill_md = skill_dir / "SKILL.md"
+        file_count = sum(1 for p in skill_dir.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+        count_status = f"{file_count:3d} files (OK <= 90)" if file_count <= 90 else f"{file_count:3d} files (WARN > 90 - prune retired refs)"
         if skill_md.exists():
             sz = skill_md.stat().st_size
             status = "OK (< 15KB)" if sz <= 15360 else "WARN (> 15KB - needs trimming)"
-            print(f"  {skill_dir.name:15}: {sz:6,} bytes | {status}")
+            print(f"  {skill_dir.name:15}: {sz:6,} bytes | {status} | {count_status}")
 
     print(f"\nAudit complete: {total_files} files scanned, {total_issues} issues found.")
     if do_fix:

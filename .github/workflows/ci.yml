@@ -42,9 +42,21 @@ jobs:
         run: |
           python -m unittest discover -s skills/viethoa/scripts/tests -p "test_*.py"
 
-      - name: Run FontTV Custom Encoding Audit Tests
+      - name: Run FontTV Full Unit Test Suite
         run: |
-          python skills/fonttv/scripts/tests/test_custom_encoding_audit.py
+          python -m unittest discover -s skills/fonttv/scripts/tests -p "test_*.py" -v
+
+      - name: Run BienTapTay Unit Tests
+        run: |
+          python -m unittest discover -s skills/bientaptay/scripts/tests -p "test_*.py" -v
+
+      - name: Run Cron-Tuning Unit Tests
+        run: |
+          python -m unittest discover -s skills/cron-tuning/scripts/tests -p "test_*.py" -v
+
+      - name: Verify Buildpatch Installer GUI Chassis Layout
+        run: |
+          python skills/buildpatch/scripts/verify_installer_gui_layout.py skills/buildpatch/templates/installer-gui-layout.example.json --csharp skills/buildpatch/templates/InstallerChassis.cs
 
       - name: Lint All 5 Skill Packages
         run: |

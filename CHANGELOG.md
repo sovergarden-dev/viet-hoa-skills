@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **viethoa:** Added three consolidated engine guides (`references/engine-guides/unity-il2cpp-typetree-and-i2-guide.md`, `references/engine-guides/unity-tmp-sdf-and-font-guide.md`, `references/engine-guides/unreal-pak-and-iostore-guide.md`), active legacy handoff guide (`references/unreal-legacy-ini-cue-vtt-handoff.md`), and `host_private/PROMPT_FOR_DICH.txt` emission in `scripts/external_agent_handoff.py` with tests in `scripts/tests/test_external_agent_handoff.py`.
+- **buildpatch:** Added starter templates (`templates/InstallerChassis.csproj`, `templates/app.manifest`, `templates/verify_transaction.py`, `templates/assets/AlexBrush-Regular.ttf`, `templates/assets/alex-brush-OFL.txt`) and mechanical signature validator (`scripts/verify_signature.py`).
+- **fonttv & cron-tuning:** Added `fonttv/references/sdf-atlas-weight-parity.md` and `cron-tuning` self-removal lifecycle doc/template (`references/lifecycle-and-retention.md`, `templates/completion_receipt.json`).
+
+### Changed
+- **viethoa & companion skills:** Streamlined `SKILL.md` across all 5 skills under the 15 KB budget, consolidated 52 fragmented single-session Unity/Unreal notes into 4 authoritative engine guides (alongside expanded `engine-guides/unity-addressables-and-tmp-guide.md`), and updated cross-references (`pixel-and-il2cpp-routing.md`, `task-reference-map.md`, `injection-ladder.md`, `unattended-model-routing-and-prompt-budget.md`).
+- **buildpatch:** Upgraded `templates/InstallerChassis.cs` and `templates/installer-gui-layout.example.json` alignment with `scripts/verify_installer_gui_layout.py` and updated `references/high-dpi-and-display-scaling-contract.md` and `references/native-gui-implementation.md`.
+- **ci & tooling:** Expanded `.github/workflows/ci.yml` to run full `fonttv`, `bientaptay`, and `cron-tuning` test discovery plus `verify_installer_gui_layout.py`, generalized `lint_skill_package.py`, and tightened `tools/check_hygiene.py` per-skill file count budget from `<= 130` to `<= 90`.
+
+### Removed
+- **viethoa & fonttv:** Archived retired v2.5 two-phase handoff scripts/templates/docs (`_archive/viethoa/`), single-game postmortem case files (`_archive/fonttv/`), and superseded fragmented Unity/Unreal notes (`_archive/engine-notes/viethoa/`).
+
 ## [1.2.1] - 2026-11-09
 ### Fixed & Improved
 - **Cross-Layout Companion Skill Resolution:** `bientaptay/scripts/install_bientaptay.py`, `bientaptay/scripts/tests/test_install_fault.py`, and `viethoa/scripts/tests/test_editor_v2_dotnet.py` now automatically resolve sibling skills across both the Hermes category layout (`gaming/viethoa`, `software-development/bientaptay`) and the monorepo layout (`skills/viethoa`, `skills/bientaptay`), enabling 100% execution of all .NET 8 WPF/Core fault-injection tests inside the monorepo (0 skipped).
