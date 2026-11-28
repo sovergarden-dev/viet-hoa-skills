@@ -557,7 +557,7 @@ sealed class MainForm : Form {
         }
 
         bool clippedBottom = statusBottom > dockH - 4;
-        bool clippedSig = form.sig.Left < 0 || form.sig.Top < 0 || sigRight > clientW - S(8) || sigBottom > clientH - S(8);
+        bool clippedSig = form.sig.Left < 0 || form.sig.Top < 0 || sigRight > clientW - form.S(8) || sigBottom > clientH - form.S(8);
         bool clippedBuild = buildWidth > buildBoxW;
         bool dockIntersectsSig = form.dock.Bounds.IntersectsWith(form.sig.Bounds);
         bool fitsWorkingArea = clientW <= workW && clientH <= workH;
@@ -580,7 +580,7 @@ sealed class MainForm : Form {
                 status_variants = statusFits
             },
             status = new { bottom = statusBottom, max_allowed = dockH - 4, clipped = clippedBottom },
-            signature = new { right = sigRight, bottom = sigBottom, max_w = clientW - S(8), clipped = clippedSig },
+            signature = new { right = sigRight, bottom = sigBottom, max_w = clientW - form.S(8), clipped = clippedSig },
             dock_intersects_sig = dockIntersectsSig,
             fits_working_area = fitsWorkingArea,
             passed = passed
