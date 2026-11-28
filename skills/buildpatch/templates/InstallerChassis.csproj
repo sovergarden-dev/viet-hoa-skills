@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>assets/app.ico</ApplicationIcon>
+    <AssemblyName>GameName-VietHoa-build00000000</AssemblyName>
+    <RootNamespace>PatchInstaller</RootNamespace>
+    <Product>Game Name - Việt hóa</Product>
+    <Description>Bộ cài Việt hóa Game Name — Steam build 00000000</Description>
+    <Company>Syrin.online</Company>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PathMap>$(MSBuildProjectDirectory)=/_</PathMap>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="assets/background.png" LogicalName="PatchInstaller.background.png" />
+    <EmbeddedResource Include="assets/app.ico" LogicalName="PatchInstaller.app.ico" />
+    <EmbeddedResource Include="assets/AlexBrush-Regular.ttf" LogicalName="PatchInstaller.AlexBrush-Regular.ttf" />
+    <EmbeddedResource Include="assets/alex-brush-OFL.txt" LogicalName="PatchInstaller.alex-brush-OFL.txt" />
+    <EmbeddedResource Include="assets/payload.zip" LogicalName="PatchInstaller.payload.zip" />
+    <EmbeddedResource Include="assets/payload-manifest.json" LogicalName="PatchInstaller.payload-manifest.json" />
+  </ItemGroup>
+</Project>

@@ -2,7 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -12,14 +16,21 @@ using System.Windows.Forms;
 
 namespace PatchInstaller;
 
-// Buildpatch v0.6.0 Standard Production Chassis
+// Buildpatch v0.7.0 Standard Production Chassis
 // Single Source of Truth layout, High-DPI PerMonitorV2 mathematical scaling, FontCache,
-// and automated self-probing matrix. Wire project Engine and assets per game.
+// vector Alex Brush SignatureLink, virtual-DPI RenderSurface, and automated probe matrix.
 
 static class Engine {
     public static string Title => "Game Name - Việt hóa";
     public static string Build => "STEAM BUILD 00000000";
     public static string ExeName => "TargetGame.exe";
+
+    public static Stream OpenResource(string fileName) {
+        var asm = Assembly.GetExecutingAssembly();
+        string full = $"PatchInstaller.{fileName}";
+        return asm.GetManifestResourceStream(full)
+            ?? throw new FileNotFoundException($"Missing embedded resource: {full}");
+    }
 
     public static string DetectDefaultPath() => @"C:\Program Files (x86)\Steam\steamapps\common\TargetGame";
     public static string Install(string root, Action<string>? status = null) => throw new InvalidOperationException("Wire Engine.Install for this project.");
@@ -38,27 +49,175 @@ static class FontCache {
     }
 }
 
-sealed class RainbowLink : LinkLabel {
-    readonly System.Windows.Forms.Timer timer = new() { Interval = 32 };
-    double phase;
-    public RainbowLink() {
-        LinkColor = ActiveLinkColor = VisitedLinkColor = FromHsv(0, .62, .96);
-        timer.Tick += (_, _) => {
-            phase += 0.045;
-            LinkColor = FromHsv(phase * 60 % 360, .62, .96);
-            ActiveLinkColor = VisitedLinkColor = LinkColor;
-            Invalidate();
-        };
-        timer.Start();
+sealed class SignatureLink : Control {
+    const string Caption = "Syrin.online";
+    const double RainbowPhase = 0.045;
+    const float Amplitude = 1.2f;
+    static readonly Lazy<(PointF[] Points, byte[] Types, RectangleF Bounds)> Outline = new(BuildOutline);
+    static readonly float[] Stops = Enumerable.Range(0, 25).Select(i => i / 24f).ToArray();
+    readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
+    readonly Stopwatch clock = new();
+    readonly Color[] colors = new Color[Stops.Length];
+    PointF[]? warped;
+    GraphicsPath? visibleInk;
+    float scale = 1;
+    double? probeTime;
+    bool pressed, disposing;
+
+    internal SignatureLink() {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+            | ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
+        Text = AccessibleName = Caption;
+        AccessibleRole = AccessibleRole.Link;
+        BackColor = Color.Transparent;
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        timer.Tick += (_, _) => Invalidate();
     }
-    static Color FromHsv(double h, double s, double v) {
-        int hi = (int)Math.Floor(h / 60) % 6;
-        double f = h / 60 - Math.Floor(h / 60);
-        double p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
-        var (r, g, b) = hi switch {
-            0 => (v, t, p), 1 => (q, v, p), 2 => (p, v, t), 3 => (p, q, v), 4 => (t, p, v), _ => (v, p, q)
+
+    static (PointF[], byte[], RectangleF) BuildOutline() {
+        using var stream = Engine.OpenResource("AlexBrush-Regular.ttf");
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        byte[] data = memory.ToArray();
+        var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+        try {
+            using var collection = new PrivateFontCollection();
+            collection.AddMemoryFont(pin.AddrOfPinnedObject(), data.Length);
+            using var family = new FontFamily("Alex Brush", collection);
+            using var format = StringFormat.GenericTypographic;
+            using var path = new GraphicsPath(FillMode.Winding);
+            path.AddString(Caption, family, (int)FontStyle.Regular, 64f, PointF.Empty, format);
+            path.Flatten(null, 0.25f);
+            if (path.PointCount == 0) throw new InvalidDataException("Không vẽ được chữ ký Alex Brush.");
+            return (path.PathPoints, path.PathTypes, path.GetBounds());
+        } finally { pin.Free(); }
+    }
+
+    float Inset => 4f * scale;
+    float WaveDepth => Amplitude * scale;
+    float InkScale => Math.Min((Width - 2 * Inset) / Outline.Value.Bounds.Width,
+        (Height - 2 * (Inset + WaveDepth)) / Outline.Value.Bounds.Height);
+
+    internal void SetScale(float value) {
+        scale = value;
+        visibleInk?.Dispose();
+        visibleInk = null;
+        Invalidate();
+    }
+
+    internal Size InkEnvelope() {
+        var bounds = Outline.Value.Bounds;
+        return new Size((int)Math.Ceiling(bounds.Width * InkScale + 2 * scale),
+            (int)Math.Ceiling(bounds.Height * InkScale + 2 * (WaveDepth + scale)));
+    }
+
+    internal void SetProbeTime(double seconds) { probeTime = seconds; SyncAnimation(); }
+
+    internal void SyncAnimation() {
+        if (disposing) return;
+        bool animate = probeTime is null && IsHandleCreated && Visible
+            && FindForm() is { Visible: true, WindowState: not FormWindowState.Minimized };
+        timer.Enabled = animate;
+        if (animate) clock.Start(); else clock.Stop();
+    }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); SyncAnimation(); }
+    protected override void OnHandleDestroyed(EventArgs e) {
+        if (!disposing) { timer.Stop(); clock.Stop(); }
+        base.OnHandleDestroyed(e);
+    }
+    protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); SyncAnimation(); }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+    static Color Rainbow(double hue) {
+        hue -= 6 * Math.Floor(hue / 6);
+        double f = hue - Math.Floor(hue);
+        const double low = .52;
+        double q = 1 - f * (1 - low), t = low + f * (1 - low);
+        var (r, g, b) = (int)hue switch {
+            0 => (1d, t, low), 1 => (q, 1d, low), 2 => (low, 1d, t),
+            3 => (low, q, 1d), 4 => (t, low, 1d), _ => (1d, low, q)
         };
         return Color.FromArgb((int)(r * 255), (int)(g * 255), (int)(b * 255));
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        var (points, types, bounds) = Outline.Value;
+        float factor = InkScale;
+        if (factor <= 0) return;
+        float width = factor * bounds.Width;
+        float left = (Width - width) / 2f;
+        float top = (Height - factor * bounds.Height) / 2f;
+        double time = probeTime ?? clock.Elapsed.TotalSeconds;
+        warped ??= new PointF[points.Length];
+        for (int i = 0; i < points.Length; i++) {
+            float x = (points[i].X - bounds.Left) * factor;
+            float wave = WaveDepth * (float)Math.Sin(Math.Tau * (x / (60 * scale) - time / 3.8));
+            warped[i] = new PointF(left + x, top + (points[i].Y - bounds.Top) * factor + wave);
+        }
+        visibleInk?.Dispose();
+        visibleInk = new GraphicsPath(warped, types, FillMode.Winding);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var stroke = new Pen(Color.FromArgb(235, 18, 27, 39), 1.7f * scale) { LineJoin = LineJoin.Round };
+        e.Graphics.DrawPath(stroke, visibleInk);
+        using var fill = new LinearGradientBrush(new RectangleF(left, 0, width, Height), Color.White, Color.White, LinearGradientMode.Horizontal);
+        for (int i = 0; i < colors.Length; i++) colors[i] = Rainbow(6 * Stops[i] - time * RainbowPhase / .032);
+        fill.InterpolationColors = new ColorBlend(Stops.Length) { Colors = colors, Positions = Stops };
+        e.Graphics.FillPath(fill, visibleInk);
+        if (Focused && ShowFocusCues) {
+            using var focus = new Pen(Color.FromArgb(249, 241, 211), Math.Max(1, scale));
+            float y = visibleInk.GetBounds().Bottom + 1.8f * scale;
+            e.Graphics.DrawLine(focus, left, y, left + width, y);
+        }
+    }
+
+    bool OnInk(Point p) => visibleInk?.IsVisible(p) == true;
+
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0084) {
+            long point = m.LParam.ToInt64();
+            if (!OnInk(PointToClient(new Point(unchecked((short)point), unchecked((short)(point >> 16)))))) {
+                m.Result = (IntPtr)(-1);
+                return;
+            }
+        }
+        base.WndProc(ref m);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) {
+        pressed = e.Button == MouseButtons.Left && OnInk(e.Location);
+        if (pressed) Focus();
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        bool activate = pressed && e.Button == MouseButtons.Left && OnInk(e.Location);
+        pressed = false;
+        base.OnMouseUp(e);
+        if (activate) OnClick(EventArgs.Empty);
+    }
+
+    protected override bool ProcessDialogKey(Keys keyData) {
+        if (Focused && keyData == Keys.Enter) { OnClick(EventArgs.Empty); return true; }
+        return base.ProcessDialogKey(keyData);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e) {
+        if (e.KeyData == Keys.Space) { e.SuppressKeyPress = true; OnClick(EventArgs.Empty); }
+        base.OnKeyDown(e);
+    }
+
+    protected override void Dispose(bool disposing) {
+        if (disposing && !this.disposing) {
+            this.disposing = true;
+            timer.Dispose();
+            visibleInk?.Dispose();
+            visibleInk = null;
+        }
+        base.Dispose(disposing);
     }
 }
 
@@ -71,7 +230,7 @@ sealed class MainForm : Form {
     readonly Button install = new();
     readonly Button uninstall = new();
     readonly Label status = new();
-    readonly RainbowLink sig = new();
+    readonly SignatureLink sig = new();
     readonly Button close = new();
     bool busy;
     float currentScale = 1.0f;
@@ -186,14 +345,11 @@ sealed class MainForm : Form {
         status.AutoEllipsis = true;
         status.UseMnemonic = false;
 
-        sig.Text = "Syrin.online";
-        sig.AutoSize = false;
-        sig.BackColor = Color.Transparent;
-        sig.LinkBehavior = LinkBehavior.HoverUnderline;
-        sig.Cursor = Cursors.Hand;
-        sig.LinkClicked += (_, _) => Process.Start(new ProcessStartInfo("https://syrin.online/") { UseShellExecute = true });
+        sig.Click += (_, _) => Process.Start(new ProcessStartInfo("https://syrin.online/") { UseShellExecute = true });
 
-        dock.Controls.AddRange([folder, build, path, browse, install, uninstall, status, sig]);
+        dock.Controls.AddRange([folder, build, path, browse, install, uninstall, status]);
+        Controls.Add(sig);
+        sig.BringToFront();
 
         AcceptButton = install;
         path.TabIndex = 0;
@@ -218,6 +374,11 @@ sealed class MainForm : Form {
         ApplyCurrentDpiLayout();
         path.SelectionStart = 0;
         path.ScrollToCaret();
+    }
+
+    protected override void OnSizeChanged(EventArgs e) {
+        base.OnSizeChanged(e);
+        sig.SyncAnimation();
     }
 
     void ApplyCurrentDpiLayout(int? explicitDpi = null) {
@@ -254,34 +415,32 @@ sealed class MainForm : Form {
             close.Font = FontCache.Get("Segoe UI Semibold", 13f * scale, FontStyle.Bold);
             close.Bounds = new Rectangle(ClientSize.Width - S(44), S(8), S(36), S(34));
 
-            // R5: Safe Action Dock 456 x 180 (generous padding for descenders and signature)
-            dock.Bounds = new Rectangle(S(552), S(384), S(456), S(180));
+            // R5: Safe Action Dock 456 x 160 sitting above bottom-right signature cell
+            dock.Bounds = new Rectangle(S(552), S(364), S(456), S(160));
 
             folder.Font = FontCache.Get("Segoe UI Semibold", 11.5f * scale, FontStyle.Bold);
-            folder.Bounds = new Rectangle(S(18), S(14), S(170), S(20));
+            folder.Bounds = new Rectangle(S(18), S(12), S(170), S(20));
 
             build.Font = FontCache.Get("Segoe UI Semibold", 10.5f * scale, FontStyle.Bold);
-            build.Bounds = new Rectangle(S(206), S(14), S(232), S(20));
+            build.Bounds = new Rectangle(S(206), S(12), S(232), S(20));
 
             path.Font = FontCache.Get("Segoe UI", 12f * scale);
-            path.Bounds = new Rectangle(S(18), S(38), S(314), S(30));
+            path.Bounds = new Rectangle(S(18), S(36), S(314), S(30));
 
             browse.Font = FontCache.Get("Segoe UI Semibold", 12f * scale, FontStyle.Bold);
-            browse.Bounds = new Rectangle(S(338), S(37), S(100), S(32));
+            browse.Bounds = new Rectangle(S(338), S(35), S(100), S(32));
 
             uninstall.Font = FontCache.Get("Segoe UI Semibold", 12f * scale, FontStyle.Bold);
-            uninstall.Bounds = new Rectangle(S(18), S(78), S(120), S(40));
+            uninstall.Bounds = new Rectangle(S(18), S(76), S(120), S(40));
 
             install.Font = FontCache.Get("Segoe UI Semibold", 14f * scale, FontStyle.Bold);
-            install.Bounds = new Rectangle(S(146), S(78), S(292), S(40));
-
-            sig.Font = FontCache.Get("Segoe UI Semibold", 11.5f * scale, FontStyle.Bold);
-            int sigWidth = TextRenderer.MeasureText(sig.Text, sig.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + S(10);
-            sig.Bounds = new Rectangle(dock.Width - sigWidth - S(18), S(132), sigWidth, S(24));
+            install.Bounds = new Rectangle(S(146), S(76), S(292), S(40));
 
             status.Font = FontCache.Get("Segoe UI", 11.5f * scale);
-            int statusMaxW = Math.Max(S(96), dock.Width - S(18) - sigWidth - S(26));
-            status.Bounds = new Rectangle(S(18), S(130), statusMaxW, S(28));
+            status.Bounds = new Rectangle(S(18), S(124), dock.Width - S(36), S(28));
+
+            sig.Bounds = new Rectangle(S(884), S(530), S(132), S(38));
+            sig.SetScale(scale);
 
             Invalidate();
         } finally {
@@ -398,12 +557,12 @@ sealed class MainForm : Form {
         }
 
         bool clippedBottom = statusBottom > dockH - 4;
-        bool clippedSig = sigRight > dockW - 4 || sigBottom > dockH - 4;
+        bool clippedSig = form.sig.Left < 0 || form.sig.Top < 0 || sigRight > clientW - S(8) || sigBottom > clientH - S(8);
         bool clippedBuild = buildWidth > buildBoxW;
-        bool statusIntersectsSig = form.status.Right > form.sig.Left;
+        bool dockIntersectsSig = form.dock.Bounds.IntersectsWith(form.sig.Bounds);
         bool fitsWorkingArea = clientW <= workW && clientH <= workH;
 
-        bool passed = !clippedBottom && !clippedSig && !clippedBuild && !anyStatusClipped && !statusIntersectsSig && fitsWorkingArea && folderHFit && buildHFit && statusHFit;
+        bool passed = !clippedBottom && !clippedSig && !clippedBuild && !anyStatusClipped && !dockIntersectsSig && fitsWorkingArea && folderHFit && buildHFit && statusHFit;
 
         var result = new {
             dpi = dpi,
@@ -421,8 +580,8 @@ sealed class MainForm : Form {
                 status_variants = statusFits
             },
             status = new { bottom = statusBottom, max_allowed = dockH - 4, clipped = clippedBottom },
-            signature = new { right = sigRight, bottom = sigBottom, max_w = dockW - 4, clipped = clippedSig },
-            status_intersects_sig = statusIntersectsSig,
+            signature = new { right = sigRight, bottom = sigBottom, max_w = clientW - S(8), clipped = clippedSig },
+            dock_intersects_sig = dockIntersectsSig,
             fits_working_area = fitsWorkingArea,
             passed = passed
         };
@@ -431,14 +590,27 @@ sealed class MainForm : Form {
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    public static void RenderProbePng(int dpi, int workW, int workH, string outPngPath) {
-        using var form = new MainForm(dpi, new Size(workW, workH));
+    sealed class RenderSurface(MainForm form) : Panel {
+        protected override void OnPaintBackground(PaintEventArgs e) {
+            if (form.BackgroundImage != null) e.Graphics.DrawImage(form.BackgroundImage, ClientRectangle);
+            else e.Graphics.Clear(form.BackColor);
+        }
+    }
+
+    public static void RenderProbePng(int dpi, int workW, int workH, string outPngPath, double seconds = 0.0) {
+        if (!double.IsFinite(seconds) || seconds is < 0 or > 120) throw new ArgumentOutOfRangeException(nameof(seconds));
+        using var form = new MainForm(dpi, new Size(workW, workH)) { ShowInTaskbar = false };
+        form.sig.SetProbeTime(seconds);
+        var logicalSize = form.ClientSize;
+        var surface = new RenderSurface(form) { Size = logicalSize };
+        surface.Controls.AddRange(form.Controls.Cast<Control>().ToArray());
+        form.Controls.Add(surface);
         form.Show();
         Application.DoEvents();
-        using var bmp = new Bitmap(form.ClientSize.Width, form.ClientSize.Height);
-        form.DrawToBitmap(bmp, new Rectangle(0, 0, form.ClientSize.Width, form.ClientSize.Height));
+        using var bmp = new Bitmap(logicalSize.Width, logicalSize.Height);
+        surface.DrawToBitmap(bmp, surface.ClientRectangle);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPngPath))!);
-        bmp.Save(outPngPath, System.Drawing.Imaging.ImageFormat.Png);
+        bmp.Save(outPngPath, ImageFormat.Png);
         form.Close();
     }
 }
@@ -454,12 +626,13 @@ static class Program {
 
         ApplicationConfiguration.Initialize();
 
-        if (args.Length >= 4 && args[0] == "--render-probe") {
+        if (args.Length >= 5 && args[0] == "--render-probe") {
             int dpi = int.Parse(args[1]);
             int workW = int.Parse(args[2]);
             int workH = int.Parse(args[3]);
             string outPath = args[4];
-            MainForm.RenderProbePng(dpi, workW, workH, outPath);
+            double seconds = args.Length >= 6 ? double.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture) : 0.0;
+            MainForm.RenderProbePng(dpi, workW, workH, outPath, seconds);
             Console.WriteLine($"Rendered: {outPath}");
             return 0;
         }

@@ -139,10 +139,16 @@ def scan_csharp(path: Path) -> list[str]:
         findings.append("missing native taskbar minimize")
     if "Cursor.SizeAll" in compact:
         findings.append("Cursor.SizeAll is forbidden on parent surfaces")
-    if not re.search(r"(phase\s*\+=\s*\.?045f?|_phase\s*\+\s*0\.045f?|0\.045f?)", text):
+    if not re.search(r"(phase\s*\+=\s*\.?045f?|_phase\s*\+\s*0\.045f?|RainbowPhase\s*=\s*0\.045)", text):
         findings.append("rainbow phase must be 0.045")
     if SIGNATURE not in text:
         findings.append("missing Syrin.online signature")
+    if "classRainbowLink:LinkLabel" in compact:
+        findings.append("placeholder RainbowLink must be replaced with vector SignatureLink")
+    if "classSignatureLink" not in compact:
+        findings.append("missing vector SignatureLink control")
+    if "classRenderSurface" not in compact or "DrawToBitmap" not in text:
+        findings.append("missing virtual-DPI RenderSurface in RenderProbePng")
     if re.search(r"AutoSize\s*=\s*true", text) and re.search(r"build|STEAM BUILD|recommended_steam_build", text, re.I):
         if not re.search(r"SetBounds\([^)]+\d+\s*,\s*\d+\s*,\s*1[2-9]\d", text):
             findings.append("build metadata must use a fixed right-aligned cell")

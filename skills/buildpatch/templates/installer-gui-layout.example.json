@@ -6,17 +6,18 @@
     { "name": "faces", "x": 430, "y": 25, "w": 520, "h": 335 }
   ],
   "safe": [
-    { "name": "dock", "x": 552, "y": 384, "w": 456, "h": 180 }
+    { "name": "dock", "x": 552, "y": 364, "w": 456, "h": 160 },
+    { "name": "credit", "x": 884, "y": 530, "w": 132, "h": 38 }
   ],
   "controls": {
-    "folder": { "parent": "dock", "x": 18, "y": 14, "w": 170, "h": 20 },
-    "build": { "parent": "dock", "x": 206, "y": 14, "w": 232, "h": 20 },
-    "path": { "parent": "dock", "x": 18, "y": 38, "w": 314, "h": 30 },
-    "browse": { "parent": "dock", "x": 338, "y": 37, "w": 100, "h": 32 },
-    "uninstall": { "parent": "dock", "x": 18, "y": 78, "w": 120, "h": 40 },
-    "install": { "parent": "dock", "x": 146, "y": 78, "w": 292, "h": 40 },
-    "status": { "parent": "dock", "x": 18, "y": 130, "w": 280, "h": 28 },
-    "signature": { "parent": "dock", "x": 374, "y": 132, "w": 66, "h": 24 }
+    "folder": { "parent": "dock", "x": 18, "y": 12, "w": 170, "h": 20 },
+    "build": { "parent": "dock", "x": 206, "y": 12, "w": 232, "h": 20 },
+    "path": { "parent": "dock", "x": 18, "y": 36, "w": 314, "h": 30 },
+    "browse": { "parent": "dock", "x": 338, "y": 35, "w": 100, "h": 32 },
+    "uninstall": { "parent": "dock", "x": 18, "y": 76, "w": 120, "h": 40 },
+    "install": { "parent": "dock", "x": 146, "y": 76, "w": 292, "h": 40 },
+    "status": { "parent": "dock", "x": 18, "y": 124, "w": 420, "h": 28 },
+    "signature": { "parent": "credit", "x": 0, "y": 0, "w": 132, "h": 38 }
   },
   "locked": {
     "rainbow_phase": 0.045,

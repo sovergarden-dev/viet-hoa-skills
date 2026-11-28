@@ -1,7 +1,7 @@
 ---
 name: buildpatch
 description: Build and verify transactional Windows patch installers.
-version: 0.6.0
+version: 0.7.0
 contract_version: "1.0.0"
 author: Rurus, Hermes Agent
 license: MIT
@@ -41,7 +41,7 @@ Refuse packaging when any payload is labeled preview, near-final, pending runtim
 
 Load only the reference matching the current step. For delta payloads, read `references/compact-self-contained-delta-installers.md` and `references/packaging-pitfalls.md`; for artwork/UI, read `references/installer-ui-anti-slop-and-artwork-safe-zones.md` **and** `references/installer-gui-contrast.md` (colour, label boxes, panel translucency, the screenshot acceptance loop). Do not preload references for a route that is not active. Keep the transaction and rollback rules below in context for every build.
 
-Start GUI work from `templates/installer-DESIGN.md`, `templates/installer-gui-layout.example.json` and `templates/InstallerChassis.cs`. Copy the chassis, then fill project-specific protected/safe rectangles and wire `Engine.Install`/`Uninstall`. Pass `python scripts/verify_installer_gui_layout.py <layout.json> --csharp <Program.cs>` before promotion. Do not rewrite the 1024x576 shell, rainbow `0.045`, adjacent Cài/Gỡ, or Syrin.online cell. Lieflat/Impeccable are token and anti-slop references only: do not copy chart cards, dashboards or web kit chrome into a native installer.
+Start GUI work from `templates/installer-DESIGN.md`, `templates/installer-gui-layout.example.json`, `templates/assets/AlexBrush-Regular.ttf` (`templates/assets/alex-brush-OFL.txt`), `templates/InstallerChassis.csproj`, `templates/app.manifest`, and `templates/InstallerChassis.cs` (includes vector `SignatureLink` and virtual-DPI `RenderSurface`). Copy the chassis, then fill project-specific protected/safe rectangles and wire `Engine.Install`/`Uninstall`. Pass `python scripts/verify_installer_gui_layout.py <layout.json> --csharp <Program.cs>` and `python scripts/verify_signature.py <exe> --layout <layout.json> --background <bg.png>` before promotion. Do not rewrite the 1024x576 shell, rainbow `0.045`, adjacent Cài/Gỡ, or Syrin.online cell. Lieflat/Impeccable are token and anti-slop references only: do not copy chart cards, dashboards or web kit chrome into a native installer.
 
 ## Fast path
 
@@ -49,8 +49,8 @@ The shortest route that still ships a verified installer. Do these, skip the res
 
 1. Freeze the manifest: supported build ID, executable SHA-256, every destination path, source/target size + SHA-256.
 2. Pick the payload: full + ZIP by default; consider verified `HDPATCH1` copy/literal delta for either same-size or size-changing files when measured savings justify it. Same-size sparse overwrite is a separate format.
-3. Run the project-owned sandbox harness against the packaged EXE (the skill does not ship `run_sandbox_tests.py`): clean install, hash readback, reinstall, uninstall, tampered refusal, unsupported-build refusal, forced-failure rollback, unrelated-file preservation.
-4. Validate layout and numerical DPI cases (`python scripts/verify_installer_dpi_matrix.py <exe_path>`), then independently inspect the exact compiled GUI. The current helpers are partial checks, not release authorization; apply the evidence boundaries in `references/high-dpi-and-display-scaling-contract.md#evidence-boundaries`.
+3. Run the sandbox harness (`templates/verify_transaction.py` adapted for project flags) against the packaged EXE: clean install, hash readback, reinstall, uninstall, tampered refusal, unsupported-build refusal, forced-failure rollback, unrelated-file preservation.
+4. Validate layout, vector signature (`scripts/verify_signature.py`), and numerical DPI cases (`scripts/verify_installer_dpi_matrix.py`), then independently inspect the exact compiled GUI. The current helpers are partial checks, not release authorization; apply the evidence boundaries in `references/high-dpi-and-display-scaling-contract.md#evidence-boundaries`.
 5. Promote the exact EXE that passed both.
 
 Rule that must not be skipped: **the shipped EXE is the tested EXE.** Any rebuild — a colour, a
