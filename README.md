@@ -29,7 +29,11 @@ viet-hoa-skills/
 │   └── lib/hermes_io.py      # Module xử lý Atomic write, File lock OS, Exact-key merge
 ├── tools/                    # Công cụ quản lý monorepo & CI gates
 │   ├── vendor_shared.py      # Đồng bộ hợp đồng và thư viện vào từng skill độc lập
-│   └── check_hygiene.py      # Quét khử trùng đường dẫn máy cá nhân & tệp nhạy cảm
+│   ├── check_hygiene.py      # Quét khử trùng đường dẫn máy cá nhân & tệp nhạy cảm
+│   ├── sync_hermes.py        # Đồng bộ 100% parity từ monorepo vào máy Hermes/Antigravity
+│   └── package_release.py    # Đóng gói 6 release ZIP chuẩn xác + SHA256SUMS.txt
+├── antigravity-skills/
+│   └── dich/                 # Kỹ năng dịch ngoài trên Antigravity (nhận gói bàn giao từ viethoa)
 └── skills/
     ├── viethoa/              # [Core Orchestrator] Khảo sát, trích xuất, ma trận xưng hô, merge
     ├── cron-tuning/          # [Automation Engine] Tinh chỉnh worker dịch nền Plan 1, idempotent
