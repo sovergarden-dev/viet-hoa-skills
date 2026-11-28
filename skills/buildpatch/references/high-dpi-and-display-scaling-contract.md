@@ -65,6 +65,7 @@ Dòng text trạng thái trên dock chỉ sử dụng các thông báo ngắn g�
 - `"Đang khôi phục..."`
 - `"Đã gỡ cài đặt"`
 - `"Thất bại"`
+
 *Mọi thông báo chi tiết, đường dẫn file hoặc hướng dẫn dài phải hiển thị qua `MessageBox.Show()`, không bao giờ nhồi nhét vào label trạng thái chân trang.*
 
 ### [R7] Tích hợp Cổng Kiểm định Tự động CLI trong chính File EXE

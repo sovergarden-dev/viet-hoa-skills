@@ -847,8 +847,7 @@ class HandoffExceptionBundleTests(unittest.TestCase):
             m.build_exception_bundle(self.root, self.host_mf, res_file, self.root / "sidecar.jsonl")
 
     def test_bundle_host_authority_content_gate_without_keywords(self):
-        # Canonical row has state == 'rejected' (host-marked). Even if agent's notes lack keywords,
-        # host authority marks it as content_gate
+        # Canonical row has state == 'rejected' (host-marked). Even if agent's notes lack keywords, host authority marks it as content_gate
         ws = self.root / "ws_host_auth"
         ws.mkdir()
         csv_file = ws / "dlg.csv"

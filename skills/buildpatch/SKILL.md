@@ -53,13 +53,9 @@ The shortest route that still ships a verified installer. Do these, skip the res
 4. Validate layout, vector signature (`scripts/verify_signature.py`), and numerical DPI cases (`scripts/verify_installer_dpi_matrix.py`), then independently inspect the exact compiled GUI. The current helpers are partial checks, not release authorization; apply the evidence boundaries in `references/high-dpi-and-display-scaling-contract.md#evidence-boundaries`.
 5. Promote the exact EXE that passed both.
 
-Rule that must not be skipped: **the shipped EXE is the tested EXE.** Any rebuild — a colour, a
-label, one character — voids the previous report; re-run step 3 and regenerate the project release receipt. `finalize_release.py` is not a bundled helper; resolve an existing project command or implement/test the harness before claiming it exists. Never promote a binary whose bytes differ from the one the passing report
-names.
+Rule that must not be skipped: **the shipped EXE is the tested EXE.** Any rebuild — a colour, a label, one character — voids the previous report; re-run step 3 and regenerate the project release receipt. `finalize_release.py` is not a bundled helper; resolve an existing project command or implement/test the harness before claiming it exists. Never promote a binary whose bytes differ from the one the passing report names.
 
-Do not spend effort on work the project did not ask for: re-running platform verification the
-runtime owner already settled, per-font runtime evidence dossiers, or rebuilding for cosmetics
-without re-testing. Each of those costs hours and changes nothing the player sees.
+Do not spend effort on work the project did not ask for: re-running platform verification the runtime owner already settled, per-font runtime evidence dossiers, or rebuilding for cosmetics without re-testing. Each of those costs hours and changes nothing the player sees.
 
 ## Procedure
 

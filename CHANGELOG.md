@@ -2,10 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-11-29
 
 ### Added
 - **viethoa:** Added three consolidated engine guides (`references/engine-guides/unity-il2cpp-typetree-and-i2-guide.md`, `references/engine-guides/unity-tmp-sdf-and-font-guide.md`, `references/engine-guides/unreal-pak-and-iostore-guide.md`), active legacy handoff guide (`references/unreal-legacy-ini-cue-vtt-handoff.md`), and `host_private/PROMPT_FOR_DICH.txt` emission in `scripts/external_agent_handoff.py` with tests in `scripts/tests/test_external_agent_handoff.py`.
@@ -18,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ci & tooling:** Expanded `.github/workflows/ci.yml` to run full `fonttv`, `bientaptay`, and `cron-tuning` test discovery plus `verify_installer_gui_layout.py`, generalized `lint_skill_package.py`, and tightened `tools/check_hygiene.py` per-skill file count budget from `<= 130` to `<= 90`.
 
 ### Removed
-- **viethoa & fonttv:** Archived retired v2.5 two-phase handoff scripts/templates/docs (`_archive/viethoa/`), single-game postmortem case files (`_archive/fonttv/`), and superseded fragmented Unity/Unreal notes (`_archive/engine-notes/viethoa/`).
+- **viethoa & fonttv:** Archived retired v2.5 two-phase handoff scripts/templates/docs (`_archive/viethoa-v2.5/`), single-game case files (`_archive/case-studies/viethoa/`, `_archive/case-studies/fonttv/`), and superseded fragmented Unity/Unreal notes (`_archive/engine-notes/viethoa/`).
 
 ## [1.2.1] - 2026-11-09
 ### Fixed & Improved
