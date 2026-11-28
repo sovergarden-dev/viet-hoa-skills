@@ -1,7 +1,7 @@
 ---
 name: fonttv
 description: Use when Vietnamese text renders wrong in a font or atlas.
-version: 0.23.0
+version: 0.24.0
 contract_version: "1.0.0"
 author: Rurus, Hermes Agent
 license: MIT
@@ -11,7 +11,7 @@ metadata:
     editorial_name: FontTV
     editorial_description: Forensic, sửa và QA font tiếng Việt cho game/app theo encoding contract và bằng chứng runtime.
     tags: [fonts, vietnamese, glyphs, encoding, atlas, unity, unreal, gamemaker, telltale, typography]
-    related_skills: [viethoa, game-localization]
+    related_skills: [viethoa, buildpatch, bientaptay]
 ---
 
 # FontTV
@@ -36,6 +36,8 @@ Orchestrator cho lỗi font và typography tiếng Việt trong game/app. File n
 8. **Sửa đúng representation:** Sửa đúng tầng runtime thực tế (font file, FontAsset, atlas rect, sprite, cache, hoặc archive).
 9. **Bằng chứng cấu trúc không suy ra runtime:** Proof level tuân thủ `references/quality-gates.md`. Thước đo phát hành offline tối thiểu là mọi font ≥ `archive_verified` và `release_blockers` rỗng.
 10. **Minh bạch thông số:** Phân biệt phát hành game với trạng thái font offline. Mọi chứng nhận phát hành phải ghi rõ `build × platform × locale × cache × SHA-256`.
+11. **Độ đậm SDF phải đo, không đoán:** Với atlas SDF đóng gói sẵn, hồi quy `edge/grad/max` ngược từ glyph ASCII gốc, rồi lấy tỷ lệ `mean horizontal ink-run` VN/ASCII làm thước đo parity. Đủ dấu chưa phải xong. Xem `references/sdf-atlas-weight-parity.md`.
+12. **Ranh giới Font vs UI Fixed-Box Layout:** Khi mọi ký tự và dấu tiếng Việt đã render đúng, sắc nét nhưng chữ bị tràn hoặc chồng lên đoạn khác trong hộp cố định (journal, khung dialog UE/Unity), dừng chỉnh cỡ chữ hay thay font và chuyển sang kiểm tra cấu hình widget/layout gốc (`ShrinkToFit`, kích thước box).
 
 ## Chọn Route
 
@@ -85,7 +87,6 @@ Khi chọn P1, đọc `references/p1-command-reference.md` cho CLI build/manifes
 - `references/tool-inventory-and-verdicts.md`: Bảng audit toàn diện, thang exit code 0-4 và môi trường test độc lập.
 - `references/workflow-and-route-lifecycle.md`: Đặc tả 10 bước quy trình, phân loại route A/B/C và nghiệm thu phát hành.
 - `references/screenshot-font-measurement.md`: Đo đạc cỡ chữ và nhận diện font từ ảnh chụp màn hình.
-- `references/case-twau-history.md`: Lịch sử kiểm toán và phân lập lỗi font qua các vòng P2.
 - `references/runtime-coverage-page.md`: Chuỗi test phủ bảng chữ và đối chiếu ảnh runtime.
 - `references/telltale-fonts.md`: Cấu trúc font Telltale (.font/LANDb) và case studies.
 - `references/telltale-prop-text.md`: Xử lý chuỗi nằm ngoài font (prop trong .ttarch2 và cache server).
@@ -94,6 +95,7 @@ Khi chọn P1, đọc `references/p1-command-reference.md` cho CLI build/manifes
 - `references/font-engineering-research.md`: Nghiên cứu thiết kế dấu tiếng Việt và failure modes đã tái lập.
 - `references/unity-adventure-creator-monofont-vietnamese-compose.md`: Áp dụng P2 lên Unity legacy Font và Adventure Creator.
 - `references/cinzel-fantasy-fonts-dcroat-floating-crossbar-repair.md`: Recipe sửa lỗi ký tự Đ/đ họ Cinzel.
+- `references/sdf-atlas-weight-parity.md`: Hồi quy hàm truyền SDF, đo và hiệu chuẩn độ đậm nét VN trong atlas Route C.
 
 ## Phạm vi kiểm lại
 

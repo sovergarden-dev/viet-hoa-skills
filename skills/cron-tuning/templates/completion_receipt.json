@@ -1,0 +1,47 @@
+{
+  "schema": "hermes.cron-completion/v1",
+  "job_id": "",
+  "workspace": "",
+  "project": "",
+  "completed_at": "",
+  "canonical": {
+    "path": "",
+    "sha256": "",
+    "rows": 0,
+    "key_sha256": "",
+    "state_counts": {},
+    "unresolved_states": [],
+    "unresolved_count": 0
+  },
+  "validation": {
+    "command": "",
+    "passed": false,
+    "report_path": "",
+    "report_sha256": ""
+  },
+  "semantic_qa": {
+    "status": "review_required",
+    "report_path": "",
+    "report_sha256": "",
+    "issues_open": null
+  },
+  "release": {
+    "required": false,
+    "status": "not_required",
+    "manifest_path": "",
+    "manifest_sha256": ""
+  },
+  "scheduler": {
+    "job_absent": false,
+    "readback_at": "",
+    "active_executions": null
+  },
+  "session_retention": {
+    "status": "pending_user_verification",
+    "candidate_session_ids": [],
+    "archive_path": "",
+    "archive_sha256": "",
+    "deleted_session_ids": [],
+    "deletion_readback_at": ""
+  }
+}

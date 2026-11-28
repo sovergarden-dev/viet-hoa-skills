@@ -1,7 +1,7 @@
 ---
 name: bientaptay
-description: "Use when cài app biên tập CSV Việt hóa. Đồng bộ an toàn."
-version: 0.8.0
+description: "Use when installing or using the BienTapTay Windows WPF app to review/edit authoritative localization CSV files."
+version: 0.8.1
 contract_version: "1.0.0"
 author: rurus, Hermes Agent
 license: MIT

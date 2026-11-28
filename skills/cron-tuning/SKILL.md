@@ -1,8 +1,11 @@
 ---
 name: cron-tuning
 description: Use when starting or tuning translation cron workers.
-version: 1.5.0
+version: 1.6.0
 contract_version: "1.0.0"
+metadata:
+  hermes:
+    related_skills: [viethoa, bientaptay]
 ---
 
 # Translation cron tuning
@@ -11,7 +14,7 @@ Apply at FIRST creation, not only after slow runs. Scope is the requested projec
 
 ## Safety
 
-Preserve full keys, source, tokens, glossary/name policy, validator, checkpoint, OS lock, single writer, atomic commit and readback. Structural acceptance is not semantic review. Live game assets stay read-only. Pin authorized route/model/effective settings: no unattended Sol; Terra/Luna/5.4 default approved families, others require explicit permission. Never reduce reasoning/review or change model silently for speed.
+Preserve full keys, source, tokens, glossary/name policy, validator, checkpoint, OS lock, single writer, atomic commit and readback. Structural acceptance is not semantic review. Live game assets stay read-only. Pin the provider/model authorized for the specific project and verify the effective route. There is no blanket model-family prohibition; project-specific authorization still controls. Never reduce reasoning/review or change model silently for speed.
 
 Preparation-only authorization does not permit translation probes. Use approved fixtures or report calibration awaiting authorization. Keep benchmark candidates outside canonical until normal writer acceptance.
 
@@ -30,42 +33,20 @@ Preparation-only authorization does not permit translation probes. Use approved 
 
 Prefer deterministic no-agent stage/model/validate/commit/readback where project contract permits. No skill/history/web preload per packet. A frequent cron can be recovery launcher, not a universal mandatory schedule. Nonblocking OS lock covers entire worker lifetime; lock-busy exits without duplicate inference.
 
+DELIVERY POLICY (MANDATORY STANDING CONVENTION):
+- All translation cron jobs must be created or configured with silent background delivery (`deliver='local'`).
+- Never post per-tick execution summary cards into the active chat surface (`deliver='origin'` or home channel) unless the user explicitly requests live chat monitoring.
+- The worker continues to write durable state to `state/worker_state.json`, `state/heartbeat.jsonl`, and receipts to `reports/cron_receipts/` so progress remains fully inspectable on-demand without chat spam.
+
 Continue packets without arbitrary sleep when quota permits. Use measured pacing and Retry-After, not fixed 0.5–1 second sleeps. Derive session budget from actual timeouts and measured request/validation/commit reserve. Do not start a packet without finishing reserve. JSONL progress does NOT renew scheduler claims: verify durable heartbeat binding separately.
 
 Shared single-flight provider requires existing shared lane and measured queue time/fairness; no parallel competing benchmarks or bypass. Do not silently replace older per-tick contracts with continuous execution.
 
-## Failure handling
+## Failure, recheck & completion contract
 
-- Proven pre-send retry-safe: bounded backoff/jitter and persisted retry budget.
-- Post-send timeout/disconnect or sent_unconfirmed: quarantine and read-only reconciliation; never auto-replay. HTTP 503 alone does not prove unprocessed.
-- Auth/billing/quota/config blocker: stop/report, no endless retry storm or unauthorized fallback.
-- Candidate rejection: preserve raw response and validator findings. Never extract JSON by first/last brace or silently repair. Only explicitly supported/tested single outer fence unwrapping; duplicate fields, multiple objects and trailing prose fail closed. Live workers that still slice first brace to last brace stay untouched until that project is the requested scope. New workers must not copy them.
-- Commit failure: reconcile transaction before new inference; close owned Windows reader handles, never weaken atomic-write gates.
-- Stalled / deadlock prevention: if pending row count remains completely unchanged across consecutive ticks (e.g. 3 consecutive attempts with 0 accepted rows), the worker must NOT spin indefinitely in an infinite loop. Isolate unprogressing rows to quarantine or mark `needs_context`/`rejected` with specific validator diagnostic, or trigger self-pause with reason `stalled_validation`. Never allow a tiny set of failing rows to keep the cron job ticking forever.
-- Format tokens vs translatable prose: validator regexes must NOT match bracketed UI labels or subtitle cues (`[LOCKED]`, `[NEW]`, `[mumbling]`) as immutable format tokens; over-broad regexes reject legitimate translations (`[ĐÃ KHÓA]`, `[lẩm bẩm]`). Whitespace-only rows must not be silently stripped/dropped; preserve byte-exact via an explicit validator-approved identity rule and normal state transition, not unconditional done.
-
-## Bounded recheck
-
-Persist selected config and last-known-good baseline. Recheck source/domain shifts, route/prompt/version drift, throttling or sustained throughput regression. Change batch/pacing only at clean boundaries within approved bounds; revert config on regression, not accepted canonical rows. No autonomous model, quality, concurrency or retry-policy changes.
-
-Reuse existing telemetry. For workers without it, start from `templates/worker_telemetry.py`; it is append-only JSONL and does not write canonical/scheduler state. This skill is a procedure, NOT implemented auto-tuning. If first-run observation is absent, add a tested project-specific implementation before claiming it exists.
-
-## Receipt and completion
-
-Save a compact project receipt: fingerprint, authorization, sample IDs/hashes, configurations/timings, accepted/rejected counts, language review, selection, baseline, budgets, recheck/rollback, job ID and first-run evidence. No secrets.
-
-Pending zero alone is insufficient: account for unresolved/rejected/review scope. A finished translation cron must stop itself cleanly. `no_agent` treats exit 0 and empty stdout as success and schedules the next tick; it does not stop. On the tick where canonical readback shows accepted == total and pending, rejected, and needs_review are all zero, execute completion cleanup.
-
-CRON SELF-REMOVAL HARD INVARIANT (CRITICAL):
-- In Hermes scheduler architecture, NEVER rely on the cron subagent's natural LLM turn / prompt instructions to call `cronjob_manage(action="remove")` or `cronjob_manage(action="pause")` on itself!
-- Root Cause: When an in-flight cron subagent deletes its own job record mid-run, the background scheduler thread `heartbeat_fire_claim` fails to find the job record in storage on its next heartbeat tick. This trips `lost_ownership.set()` -> logs `Fire claim ownership lost; stale result was discarded` -> marks the execution as failed -> and can leave the job file / scheduler in an inconsistent state or orphaned loop.
-- Canonical Mechanism: The worker script (`tools/worker.py` / `cron_completion.py`) itself MUST execute self-removal directly via CLI `hermes cron remove <exact_job_id>` before terminating, followed by an immediate scheduler readback verification (`hermes cron list` asserting `returncode == 0` and 0 matches for the job).
-- Idempotent Completion & False-Success Prevention:
-  1. Never log `cron_job_removed` unconditionally without checking `res.returncode == 0` and combining `res.stdout + res.stderr` (an already-removed job returns `"Job with ID ... not found"` on stdout/stderr; log that as `cron_job_already_absent` after verifying via `hermes cron list`).
-  2. Persist an idempotent completion sentinel (`state/completion_done.json` and `binding["status"] = "completed_and_removed"`) so any overlapping or trailing tick exits immediately without re-running asset importers or CLI calls.
-  3. Always attempt cron self-removal even if a post-translation staging importer script throws an error, recording `removed_after_import_error` rather than leaving the cron job spinning in an infinite loop.
-- User Preference: The user strictly requires permanent removal (`remove`), NEVER leaving completed jobs in `paused` state.
-- Always verify exact job ID from `state/cron_binding.json` before removing; never guess or touch unrelated jobs.
+- Never extract JSON by first/last brace, spin infinitely on `0` accepted rows across consecutive ticks, or strip whitespace-only source rows; never match human-readable bracket cues (`[LOCKED]`, `[mumbling]`) as immutable format tokens. Full failure matrix and bounded recheck rules: `references/lifecycle-and-retention.md`.
+- **Completion receipt & self-removal (CRITICAL):** Never rely on an LLM cron turn to call `cronjob_manage(action="remove")` on itself (causes `Fire claim ownership lost`). The worker/controller must verify readback (`pending == 0`, unresolved == 0), write `state/completion_done.json` (`templates/completion_receipt.json`, `hermes.cron-completion/v1`), remove via CLI `hermes cron remove <exact_job_id>` (never leave finished jobs `paused`), and read back `hermes cron list`.
+- **Post-completion session retention:** Retain per-tick cron sessions until a user-requested audit verifies scheduler absence + canonical readback + exported recovery archive hash. Execute the full 6-step procedure in `references/lifecycle-and-retention.md`.
 
 ## Historical lessons
 
