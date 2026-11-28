@@ -1005,5 +1005,192 @@ class HandoffExceptionBundleTests(unittest.TestCase):
         self.assertNotIn("SPECIALIZED EXCEPTION DIRECTIVE", std_instr)
 
 
+class HandoffV2EnhancementsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / "dlg.csv").write_text(
+            "key,speaker,source,target,state,notes\n"
+            "k1,Max,Open the door,,pending,Scene 1\n"
+            "k2,Chloe,Open the door,,pending,Scene 2\n"
+            "k3,Max,Ok!,,pending,\n"
+            "k4,System,/!\\ WARNING /!\\ Text not localized,,pending,\n",
+            encoding="utf-8",
+        )
+        self.guides_src = self.root / "src_guides"
+        self.guides_src.mkdir()
+        (self.guides_src / "style.md").write_text("# Style\nKeep Max casual.\n", encoding="utf-8")
+        self.plan = {
+            "package_id": "pkg_v2",
+            "project_id": "proj_v2",
+            "tables": [{
+                "translation_id": "dlg",
+                "domain": "main",
+                "path": "dlg.csv",
+                "mapping": {
+                    "key_column": "key",
+                    "source_column": "source",
+                    "target_column": "target",
+                    "state_column": "state",
+                    "speaker_column": "speaker",
+                    "notes_column": "notes",
+                },
+                "token_pattern": r"\{[0-9]+\}",
+            }],
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_v2_batch_guides_checker_zip_and_zip_validation(self):
+        import zipfile
+
+        out_dir = self.root / "outbound"
+        host_dir = self.root / "host_private"
+        zip_out = self.root / "handoff_v2.zip"
+        manifest = m.export_package(
+            self.root,
+            self.plan,
+            out_dir,
+            host_dir,
+            scope="full",
+            guides_dir=self.guides_src,
+            batch=True,
+            max_batch_rows=2,
+            emit_checker=True,
+            zip_out=zip_out,
+            source_language="en",
+            target_language="vi",
+            reference_languages=["fr"],
+        )
+        self.assertEqual(manifest["hygiene_summary"]["stub_hit_count"], 1)
+        self.assertEqual(manifest["hygiene_summary"]["source_collision_groups"], 1)
+        self.assertTrue((out_dir / "guides" / "style.md").is_file())
+        self.assertTrue((out_dir / "guides" / "source-collisions.csv").is_file())
+        self.assertTrue((out_dir / "batches.json").is_file())
+        self.assertTrue((out_dir / "batches" / "batch_001.jsonl").is_file())
+        self.assertTrue((out_dir / "batches" / "batch_002.jsonl").is_file())
+        self.assertTrue((out_dir / "SHA256SUMS").is_file())
+        self.assertTrue((out_dir / "check_return.py").is_file())
+        self.assertTrue(zip_out.is_file())
+
+        batches_meta = json.loads((out_dir / "batches.json").read_text(encoding="utf-8"))
+        self.assertEqual(batches_meta["batch_count"], 2)
+        self.assertEqual(batches_meta["source_language"], "en")
+        self.assertEqual(batches_meta["reference_languages"], ["fr"])
+
+        # Prepare return with punctuation padding on k3 ("Ok!." vs "Ok!") and pack into .zip
+        ret_lines = [
+            json.dumps({"package_id": "pkg_v2", "translation_id": "dlg", "domain": "main", "key": "k1", "source_sha256": m.digest("Open the door"), "candidate_target": "Mở cửa ra", "candidate_status": "completed"}),
+            json.dumps({"package_id": "pkg_v2", "translation_id": "dlg", "domain": "main", "key": "k2", "source_sha256": m.digest("Open the door"), "candidate_target": "Mở cửa đi", "candidate_status": "completed"}),
+            json.dumps({"package_id": "pkg_v2", "translation_id": "dlg", "domain": "main", "key": "k3", "source_sha256": m.digest("Ok!"), "candidate_target": "Ok!.", "candidate_status": "completed"}),
+            json.dumps({"package_id": "pkg_v2", "translation_id": "dlg", "domain": "main", "key": "k4", "source_sha256": m.digest("/!\\ WARNING /!\\ Text not localized"), "candidate_target": "", "candidate_status": "needs_context", "notes": "Engine stub"}),
+        ]
+        ret_zip = self.root / "return.zip"
+        with zipfile.ZipFile(ret_zip, "w") as zf:
+            zf.writestr("results.jsonl", "\n".join(ret_lines) + "\n")
+
+        # Validate both via host external_agent_handoff.py (with .zip input) and generated check_return.py
+        rep = m.validate_return(self.root, host_dir / "host-manifest.json", ret_zip)
+        self.assertTrue(rep["valid"], rep["errors"])
+        self.assertTrue(any("punctuation-only padding" in w for w in rep["warnings"]))
+
+        chk = subprocess.run(
+            [sys.executable, str(out_dir / "check_return.py"), "--results", str(ret_zip)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        chk_pos = subprocess.run(
+            [sys.executable, str(out_dir / "check_return.py"), str(out_dir), str(ret_zip)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(chk_pos.returncode, 0, chk_pos.stdout + chk_pos.stderr)
+
+    def test_strict_hygiene_blocks_unstripped_stubs(self):
+        with self.assertRaisesRegex(ValueError, "pre-export hygiene"):
+            m.export_package(
+                self.root,
+                self.plan,
+                self.root / "out_strict",
+                self.root / "host_strict",
+                strict_hygiene=True,
+            )
+
+    def test_manifest_carries_language_metadata_and_checker_guards_zip(self):
+        import zipfile
+
+        out_dir = self.root / "out_lang"
+        host_dir = self.root / "host_lang"
+        mf = m.export_package(
+            self.root,
+            self.plan,
+            out_dir,
+            host_dir,
+            scope="full",
+            emit_checker=True,
+            source_language="ja",
+            target_language="vi",
+            reference_languages=["en"],
+        )
+        self.assertEqual(mf["source_language"], "ja")
+        self.assertEqual(mf["target_language"], "vi")
+        self.assertEqual(mf["reference_languages"], ["en"])
+
+        bad_trav = self.root / "bad_traversal.zip"
+        with zipfile.ZipFile(bad_trav, "w") as zf:
+            zf.writestr("../results.jsonl", "{}\n")
+        r_trav = subprocess.run([sys.executable, str(out_dir / "check_return.py"), str(out_dir), str(bad_trav)], capture_output=True, text=True)
+        self.assertNotEqual(r_trav.returncode, 0)
+
+        bad_name = self.root / "bad_name.zip"
+        with zipfile.ZipFile(bad_name, "w") as zf:
+            zf.writestr("evil_results.jsonl", "{}\n")
+        r_name = subprocess.run([sys.executable, str(out_dir / "check_return.py"), str(out_dir), str(bad_name)], capture_output=True, text=True)
+        self.assertNotEqual(r_name.returncode, 0)
+
+        # Edge whitespace mismatch must be rejected by check_return.py (parity with CandidateGate)
+        bad_ws = self.root / "bad_ws.jsonl"
+        bad_ws.write_text(
+            json.dumps({"package_id": "pkg_v2", "translation_id": "dlg", "domain": "main", "key": "k1", "source_sha256": m.digest("Open the door"), "candidate_target": " Mở cửa", "candidate_status": "completed"}) + "\n",
+            encoding="utf-8",
+        )
+        r_ws = subprocess.run([sys.executable, str(out_dir / "check_return.py"), str(out_dir), str(bad_ws)], capture_output=True, text=True)
+        self.assertEqual(r_ws.returncode, 2)
+        self.assertIn("edge_whitespace_mismatch", r_ws.stdout)
+
+    def test_source_collisions_csv_preserves_all_keys_past_20(self):
+        rows = ["key,speaker,source,target,state,notes"] + [f"k{i},Max,Same line,,pending," for i in range(25)]
+        (self.root / "dlg.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        out_dir = self.root / "out_col"
+        host_dir = self.root / "host_col"
+        m.export_package(self.root, self.plan, out_dir, host_dir, scope="full")
+        csv_text = (out_dir / "guides" / "source-collisions.csv").read_text(encoding="utf-8")
+        self.assertIn("k24", csv_text)
+
+    def test_export_emits_prompt_for_dich_for_dir_and_zip(self):
+        out_dir = self.root / "out_dir_only"
+        host_dir = self.root / "host_dir_only"
+        mf = m.export_package(self.root, self.plan, out_dir, host_dir, scope="full", batch=True)
+        prompt_path = host_dir / "PROMPT_FOR_DICH.txt"
+        self.assertTrue(prompt_path.is_file())
+        self.assertFalse((out_dir / "PROMPT_FOR_DICH.txt").exists())
+        text = prompt_path.read_text(encoding="utf-8")
+        self.assertIn("dich", text)
+        self.assertIn(mf["package_id"], text)
+        self.assertIn(mf["tasks_sha256"], text)
+        self.assertIn(str(mf["task_count"]), text)
+        self.assertIn(str(out_dir), text)
+
+        out_zip_dir = self.root / "out_zip_dir"
+        host_zip_dir = self.root / "host_zip_dir"
+        zip_path = self.root / "handoff_bundle.zip"
+        m.export_package(self.root, self.plan, out_zip_dir, host_zip_dir, scope="full", zip_out=zip_path)
+        zip_prompt = (host_zip_dir / "PROMPT_FOR_DICH.txt").read_text(encoding="utf-8")
+        expected_zip_sha = m.digest(zip_path.read_bytes())
+        self.assertIn(str(zip_path), zip_prompt)
+        self.assertIn(expected_zip_sha, zip_prompt)
+        self.assertFalse((out_zip_dir / "PROMPT_FOR_DICH.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

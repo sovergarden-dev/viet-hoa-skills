@@ -7,28 +7,535 @@ Offline, read-only with respect to canonical files; no automatic canonical merge
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 import hashlib
 import io
 import json
 import re
+import shutil
+import zipfile
 from pathlib import Path
 from typing import Any
 
 SCHEMA = "viethoa/external-agent-handoff/v1"
+BATCH_SCHEMA = "viethoa/external-agent-batches/v1"
 CANDIDATE_STATUSES = {"completed", "refused", "needs_context"}
 CANONICAL_STATES = {"pending", "translated", "reviewed", "needs_context", "rejected"}
+MAX_ZIP_BYTES = 36_000_000
 CONTENT_GATE_KEYWORDS = (
     "18+", "mature", "violence", "violent", "nsfw", "blood", "gore",
     "sexual", "sensitive", "torture", "bạo lực", "nhạy cảm", "tình dục", "máu me"
 )
+STUB_PATTERNS = (
+    re.compile(r"/!\\\s*WARNING\s*/!\\", re.IGNORECASE),
+    re.compile(r"Text not localized", re.IGNORECASE),
+    re.compile(r"\[\s*Placeholder\s*\]", re.IGNORECASE),
+)
+_PUNCT_STRIP_RE = re.compile(r"[\s.!?…]+$")
 
 
 def digest(data: str | bytes) -> str:
     if isinstance(data, str):
         data = data.encode("utf-8")
     return hashlib.sha256(data).hexdigest()
+
+
+def scan_pre_export_hygiene(tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Inspect candidate export rows for engine stubs, curly-apostrophe keys, and duplicate-source collisions."""
+    stub_hits: list[dict[str, Any]] = []
+    curly_keys: list[list[str]] = []
+    by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for task in tasks:
+        src = str(task.get("source") or "")
+        tid = str(task.get("translation_id") or "")
+        dom = str(task.get("domain") or "")
+        key = str(task.get("key") or "")
+        if "\u2018" in key or "\u2019" in key:
+            curly_keys.append([tid, dom, key])
+        for pat in STUB_PATTERNS:
+            if pat.search(src):
+                stub_hits.append({"translation_id": tid, "domain": dom, "key": key, "pattern": pat.pattern})
+                break
+        if src.strip():
+            by_source[src].append(task)
+
+    collisions: list[dict[str, Any]] = []
+    for src, items in by_source.items():
+        if len(items) < 2:
+            continue
+        speakers = sorted({str((it.get("context") or {}).get("speaker") or "") for it in items})
+        domains = sorted({str(it.get("domain") or "") for it in items})
+        collisions.append({
+            "source_sha256": items[0]["source_sha256"],
+            "count": len(items),
+            "translation_ids": sorted({str(it.get("translation_id") or "") for it in items}),
+            "domains": domains,
+            "keys": [str(it.get("key") or "") for it in items],
+            "speakers": speakers,
+            "source_preview": src.replace("\n", "\\n")[:160],
+        })
+
+    return {
+        "stub_hit_count": len(stub_hits),
+        "stub_hits_sample": stub_hits[:20],
+        "curly_apostrophe_key_count": len(curly_keys),
+        "curly_apostrophe_keys_sample": curly_keys[:20],
+        "source_collision_groups": len(collisions),
+        "source_collisions": collisions,
+    }
+
+
+def _write_source_collisions_csv(out_dir: Path, collisions: list[dict[str, Any]]) -> Path | None:
+    if not collisions:
+        return None
+    guides_dir = out_dir / "guides"
+    guides_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = guides_dir / "source-collisions.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["source_sha256", "count", "domains", "speakers", "keys", "source_preview"])
+        for col in collisions:
+            writer.writerow([
+                col["source_sha256"],
+                col["count"],
+                "|".join(col["domains"]),
+                "|".join(s for s in col["speakers"] if s),
+                "|".join(col["keys"]),
+                col["source_preview"],
+            ])
+    return csv_path
+
+
+def _write_batches(
+    out_dir: Path,
+    tasks: list[dict[str, Any]],
+    *,
+    max_rows: int,
+    max_bytes: int,
+    source_language: str,
+    target_language: str,
+    reference_languages: list[str],
+) -> dict[str, Any]:
+    if max_rows <= 0 or max_bytes <= 0:
+        raise ValueError("max_batch_rows and max_batch_bytes must be positive integers")
+    batches_dir = out_dir / "batches"
+    batches_dir.mkdir(parents=True, exist_ok=True)
+
+    chunks: list[list[str]] = []
+    cur_lines: list[str] = []
+    cur_bytes = 0
+    for task in tasks:
+        line = json.dumps(task, ensure_ascii=False) + "\n"
+        line_bytes = len(line.encode("utf-8"))
+        if cur_lines and (len(cur_lines) >= max_rows or cur_bytes + line_bytes > max_bytes):
+            chunks.append(cur_lines)
+            cur_lines = []
+            cur_bytes = 0
+        cur_lines.append(line)
+        cur_bytes += line_bytes
+    if cur_lines:
+        chunks.append(cur_lines)
+
+    batch_entries: list[dict[str, Any]] = []
+    for idx, lines in enumerate(chunks, start=1):
+        rel = f"batches/batch_{idx:03d}.jsonl"
+        dest = out_dir / rel
+        payload = "".join(lines).encode("utf-8")
+        dest.write_bytes(payload)
+        first_row = json.loads(lines[0])
+        last_row = json.loads(lines[-1])
+        batch_entries.append({
+            "batch_id": f"batch_{idx:03d}",
+            "file": rel,
+            "path": rel,
+            "rows": len(lines),
+            "row_count": len(lines),
+            "bytes": len(payload),
+            "sha256": digest(payload),
+            "first_key": first_row["key"],
+            "last_key": last_row["key"],
+        })
+
+    batches_meta = {
+        "schema": BATCH_SCHEMA,
+        "package_id": tasks[0]["package_id"],
+        "source_language": source_language,
+        "target_language": target_language,
+        "reference_languages": reference_languages,
+        "task_count": len(tasks),
+        "batch_count": len(batch_entries),
+        "max_batch_rows": max_rows,
+        "max_batch_bytes": max_bytes,
+        "batches": batch_entries,
+    }
+    (out_dir / "batches.json").write_text(json.dumps(batches_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return batches_meta
+
+
+_RETURN_RULES_PY = '''"""Self-contained return stream validation rules for external handoff packages."""
+from __future__ import annotations
+
+from collections import Counter
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+VALID_STATUSES = {"completed", "refused", "needs_context"}
+KEEP = {"keep_identity", "exclude_or_keep_technical"}
+_PUNCT_STRIP_RE = re.compile(r"[\\s.!?…]+$")
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def edges(text: str) -> tuple[str, str]:
+    if not text:
+        return ("", "")
+    lstripped = text.lstrip()
+    if not lstripped:
+        return (text, "")
+    lead = text[: len(text) - len(lstripped)]
+    rstripped = text.rstrip()
+    trail = text[len(rstripped) :]
+    return (lead, trail)
+
+
+class CandidateGate:
+    """Row-level structural & fidelity gate shared between external workflows and package checks."""
+
+    def __init__(
+        self,
+        pairs: list[dict[str, Any]],
+        *alias_groups: list[tuple[str, str]],
+        manifest: dict[str, Any] | None = None,
+    ) -> None:
+        self.pairs: dict[tuple[str, str], dict[str, Any]] = {}
+        for p in pairs:
+            t = p["task"]
+            self.pairs[(t["domain"], t["key"])] = p
+        self.alias_groups = list(alias_groups)
+        self.token_patterns: dict[str, re.Pattern[str]] = {
+            k: re.compile(v) for k, v in ((manifest or {}).get("token_patterns") or {}).items() if v
+        }
+
+    def issues(self, row: dict[str, Any], pair: dict[str, Any], *, enforce_punct_bypass: bool = True) -> list[str]:
+        errs: list[str] = []
+        task = pair["task"]
+        pol = pair.get("policy") or {}
+        if row.get("package_id") != task.get("package_id"):
+            errs.append("package_id_mismatch")
+        if (row.get("translation_id"), row.get("domain"), row.get("key")) != (
+            task.get("translation_id"),
+            task.get("domain"),
+            task.get("key"),
+        ):
+            errs.append("identity_mismatch")
+        if row.get("source_sha256") != task.get("source_sha256"):
+            errs.append("source_sha256_mismatch")
+
+        status = row.get("candidate_status")
+        if status not in VALID_STATUSES:
+            errs.append(f"invalid_status:{status}")
+            return errs
+
+        target = row.get("candidate_target")
+        notes = row.get("notes")
+        if target is not None and not isinstance(target, str):
+            errs.append("non_string_target")
+            return errs
+        if notes is not None and not isinstance(notes, str):
+            errs.append("non_string_notes")
+            return errs
+        target_s = target or ""
+        notes_s = notes or ""
+
+        if status == "refused":
+            if target_s != "":
+                errs.append("refused_nonempty_target")
+            if not notes_s.strip():
+                errs.append("refused_missing_notes")
+            return errs
+        if status == "needs_context":
+            if not notes_s.strip():
+                errs.append("needs_context_missing_notes")
+            return errs
+
+        src = task.get("source", "")
+        policy_name = str(pol.get("translation_policy") or "translate_full")
+        if policy_name in KEEP:
+            expected = pol.get("identity_expected") or src
+            if target_s != expected:
+                errs.append("keep_identity_mismatch")
+            return errs
+
+        if not target_s.strip() and not (src.isspace() and target_s == src):
+            errs.append("blank_target")
+            return errs
+        if "\\ufffd" in target_s:
+            errs.append("replacement_char_u_fffd")
+        if edges(src) != edges(target_s):
+            errs.append("edge_whitespace_mismatch")
+        if target_s.count("\\n") != src.count("\\n"):
+            errs.append("newline_count_mismatch")
+        if target_s.count("\\t") != src.count("\\t"):
+            errs.append("tab_count_mismatch")
+
+        expected_tokens = task.get("protected_tokens", [])
+        pat_key = f"{task.get('translation_id', '')}::{task.get('domain', '')}"
+        if pat_key in self.token_patterns:
+            got_tokens = [m.group(0) for m in self.token_patterns[pat_key].finditer(target_s)]
+            if Counter(expected_tokens) != Counter(got_tokens):
+                errs.append("token_multiset_mismatch")
+        elif expected_tokens:
+            for tok, need in Counter(expected_tokens).items():
+                if target_s.count(tok) < need:
+                    errs.append(f"missing_token:{tok}")
+                    break
+
+        if src.strip() and any(ch.isalpha() for ch in src):
+            if policy_name == "translate_full" and target_s == src:
+                errs.append("untranslated_exact_source")
+            elif enforce_punct_bypass and target_s != src and _PUNCT_STRIP_RE.sub("", target_s) == _PUNCT_STRIP_RE.sub("", src):
+                errs.append("punctuation_padding_bypass")
+        return errs
+
+
+def load_policies(pkg_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    import csv
+    pol_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    pol_path = pkg_dir / "guides" / "english-policy.csv"
+    if pol_path.is_file():
+        with pol_path.open("r", encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                pol_by_key[(row["domain"], row["key"])] = row
+    return pol_by_key
+
+
+def load_package(pkg_dir: Path) -> tuple[dict[str, Any], dict[tuple[str, str, str], dict[str, Any]]]:
+    manifest = json.loads((pkg_dir / "manifest.json").read_text(encoding="utf-8"))
+    tasks: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for line in (pkg_dir / "tasks.jsonl").read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        ident = (row["translation_id"], row["domain"], row["key"])
+        tasks[ident] = row
+    return manifest, tasks
+
+
+def validate_results_lines(
+    manifest: dict[str, Any],
+    tasks: dict[tuple[str, str, str], dict[str, Any]],
+    lines: list[str],
+    *,
+    policies: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    pol_map = policies or {}
+    pairs = [
+        {
+            "task": t,
+            "policy": pol_map.get(
+                (t["domain"], t["key"]),
+                {"domain": t["domain"], "key": t["key"], "translation_policy": "translate_full", "identity_expected": ""},
+            ),
+        }
+        for t in tasks.values()
+    ]
+    gate = CandidateGate(pairs, manifest=manifest)
+    errors: list[str] = []
+    warnings: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    counts = Counter()
+
+    for line_no, raw in enumerate(lines, start=1):
+        s = raw.strip()
+        if not s:
+            continue
+        try:
+            row = json.loads(s)
+        except Exception as exc:
+            errors.append(f"Line {line_no}: invalid JSON - {exc}")
+            continue
+        if not isinstance(row, dict):
+            errors.append(f"Line {line_no}: row must be a JSON object")
+            continue
+        ident = (row.get("translation_id"), row.get("domain"), row.get("key"))
+        if not all(isinstance(x, str) and x for x in ident):
+            errors.append(f"Line {line_no}: invalid identity tuple")
+            continue
+        if ident in seen:
+            errors.append(f"Line {line_no}: duplicate identity {ident}")
+            continue
+        seen.add(ident)
+        if ident not in tasks:
+            errors.append(f"Line {line_no}: unknown identity {ident}")
+            continue
+
+        pair = gate.pairs[(ident[1], ident[2])]
+        row_errs = gate.issues(row, pair, enforce_punct_bypass=False)
+        if row_errs:
+            errors.append(f"Line {line_no}: {', '.join(row_errs)} for {ident}")
+            continue
+
+        status = row["candidate_status"]
+        if status == "completed":
+            src = tasks[ident].get("source", "")
+            target_s = row.get("candidate_target") or ""
+            pol_name = (pair.get("policy") or {}).get("translation_policy", "translate_full")
+            if (
+                pol_name not in KEEP
+                and target_s != src
+                and src.strip()
+                and any(ch.isalpha() for ch in src)
+                and _PUNCT_STRIP_RE.sub("", target_s) == _PUNCT_STRIP_RE.sub("", src)
+            ):
+                warnings.append(f"Line {line_no}: punctuation-only padding vs source for {ident}")
+        counts[status] += 1
+
+    missing = len(tasks) - len(seen)
+    if missing:
+        errors.append(f"incomplete return: missing {missing} expected tasks")
+    return {
+        "valid": len(errors) == 0,
+        "task_count": len(tasks),
+        "received_count": len(seen),
+        "completed": counts["completed"],
+        "refused": counts["refused"],
+        "needs_context": counts["needs_context"],
+        "missing": missing,
+        "errors": errors,
+        "warnings": warnings,
+    }
+'''
+
+_CHECK_RETURN_PY = '''"""Validate external translation return JSONL/ZIP against local handoff package."""
+from __future__ import annotations
+
+import argparse
+import json
+import zipfile
+from pathlib import Path
+
+from return_rules import load_package, load_policies, validate_results_lines
+
+MAX_ZIP_BYTES = 36_000_000
+
+
+def read_results(path: Path) -> list[str]:
+    if path.suffix.lower() != ".zip":
+        return path.read_text(encoding="utf-8").splitlines()
+    with zipfile.ZipFile(path, "r") as zf:
+        total_size = 0
+        candidates: list[zipfile.ZipInfo] = []
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            norm = info.filename.replace("\\\\", "/")
+            if norm.startswith("/") or ".." in Path(norm).parts:
+                raise ValueError(f"unsafe path in zip archive: {info.filename}")
+            total_size += info.file_size
+            if total_size > MAX_ZIP_BYTES:
+                raise ValueError(f"zip uncompressed content exceeds {MAX_ZIP_BYTES} byte limit")
+            if Path(norm).name == "results.jsonl":
+                candidates.append(info)
+        if len(candidates) != 1:
+            raise ValueError(f"expected single results.jsonl in zip, found {[c.filename for c in candidates]}")
+        return zf.read(candidates[0]).decode("utf-8").splitlines()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Check external return JSONL/ZIP against handoff package")
+    parser.add_argument("pos_args", nargs="*", help="Optional positional <package_dir> <results_path>")
+    parser.add_argument("--package-dir", type=Path, default=None)
+    parser.add_argument("--results", type=Path, default=None)
+    args = parser.parse_args()
+    if len(args.pos_args) == 2 and args.package_dir is None and args.results is None:
+        pkg_dir = Path(args.pos_args[0])
+        res_path = Path(args.pos_args[1])
+    elif len(args.pos_args) == 0 and args.results is not None:
+        pkg_dir = args.package_dir or Path(__file__).resolve().parent
+        res_path = args.results
+    else:
+        parser.error("Provide either '<package_dir> <results_path>' or '[--package-dir <dir>] --results <path>'")
+    resolved_pkg = pkg_dir.resolve(strict=True)
+    manifest, tasks = load_package(resolved_pkg)
+    policies = load_policies(resolved_pkg)
+    report = validate_results_lines(manifest, tasks, read_results(res_path.resolve(strict=True)), policies=policies)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["valid"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+def _write_prompt_for_dich(
+    host_dir: Path,
+    out_dir: Path,
+    zip_dest: Path | None,
+    manifest: dict[str, Any],
+    zip_sha256: str | None,
+) -> Path:
+    """Write a ready-to-paste Antigravity /dich handoff prompt inside host_private (never inside outbound)."""
+    target_input = zip_dest if zip_dest is not None else out_dir
+    pkg_id = manifest["package_id"]
+    proj_id = manifest["project_id"]
+    batch_line = f"- So batch: {manifest['batch_count']} (batches.json)\n" if "batch_count" in manifest else ""
+    zip_hash_line = f"- ZIP SHA-256: {zip_sha256}\n" if zip_sha256 else ""
+    return_zip_name = f"{pkg_id}-return.zip"
+    prompt_text = (
+        f"Dung skill `dich` de dich tron ven goi ban giao sau sang tieng Viet chuan xac, trung thanh nguyen tac:\n"
+        f"- Goi dau vao: {target_input}\n"
+        f"- package_id: {pkg_id} | project_id: {proj_id} | scope: {manifest['scope']}\n"
+        f"- Ngon ngu: {manifest['source_language']} -> {manifest['target_language']} | So dong: {manifest['task_count']}\n"
+        f"{batch_line}"
+        f"- tasks.jsonl SHA-256: {manifest['tasks_sha256']}\n"
+        f"{zip_hash_line}"
+        f"- Chay du 2 pass (prep_units.py -> Pass 1 dich -> Pass 2 bien tap -> finalize_return.py), giu nguyen protected_tokens, newline, tab va whitespace dau/cuoi.\n"
+        f"- Chi doc du lieu trong goi outbound; khong sua hay truy cap canonical CSV hay thu muc host_private.\n"
+        f"- Dau ra can tra lai cho Hermes: `{return_zip_name}` (chua `results.jsonl`) kem `return_receipt.json` da pass checker (`check_return.py` neu co trong goi).\n"
+    )
+    prompt_path = host_dir / "PROMPT_FOR_DICH.txt"
+    prompt_path.write_text(prompt_text, encoding="utf-8", newline="\n")
+    return prompt_path
+
+
+def _emit_generic_checker(out_dir: Path) -> list[Path]:
+    rr = out_dir / "return_rules.py"
+    cr = out_dir / "check_return.py"
+    rr.write_text(_RETURN_RULES_PY, encoding="utf-8", newline="\n")
+    cr.write_text(_CHECK_RETURN_PY, encoding="utf-8", newline="\n")
+    return [rr, cr]
+
+
+def _open_results_lines(res_file: Path) -> list[str]:
+    if res_file.suffix.lower() != ".zip":
+        with res_file.open("r", encoding="utf-8") as stream:
+            return stream.read().splitlines()
+    with zipfile.ZipFile(res_file, "r") as zf:
+        total_size = 0
+        candidates: list[zipfile.ZipInfo] = []
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            norm = info.filename.replace("\\", "/")
+            if norm.startswith("/") or ".." in Path(norm).parts:
+                raise ValueError(f"unsafe path in zip archive: {info.filename}")
+            total_size += info.file_size
+            if total_size > MAX_ZIP_BYTES:
+                raise ValueError(f"zip uncompressed content exceeds {MAX_ZIP_BYTES} byte limit")
+            if Path(norm).name == "results.jsonl":
+                candidates.append(info)
+        if len(candidates) != 1:
+            raise ValueError(f"expected exactly 1 results.jsonl entry in zip, found {len(candidates)}")
+        raw_bytes = zf.read(candidates[0])
+        return raw_bytes.decode("utf-8").splitlines()
 
 
 def read_canonical_table(
@@ -84,6 +591,16 @@ def export_package(
     host_private_dir: str | Path,
     *,
     scope: str = "full",
+    guides_dir: str | Path | None = None,
+    batch: bool = False,
+    max_batch_rows: int = 800,
+    max_batch_bytes: int = 120_000,
+    emit_checker: bool = False,
+    zip_out: str | Path | None = None,
+    strict_hygiene: bool = False,
+    source_language: str = "en",
+    target_language: str = "vi",
+    reference_languages: list[str] | None = None,
 ) -> dict[str, Any]:
     """Export an immutable dispatch package and a local host-private manifest snapshot.
 
@@ -97,6 +614,22 @@ def export_package(
         raise ValueError("export directories must reside within workspace")
     if out_dir == host_dir or out_dir.is_relative_to(host_dir) or host_dir.is_relative_to(out_dir):
         raise ValueError("outbound and host-private directories must be distinct and non-overlapping")
+
+    zip_dest: Path | None = None
+    if zip_out is not None:
+        zip_dest = Path(zip_out).resolve()
+        if not zip_dest.is_relative_to(root):
+            raise ValueError("zip_out must reside within workspace")
+        if zip_dest.exists():
+            raise ValueError(f"zip_out already exists: {zip_dest}")
+
+    guides_src: Path | None = None
+    if guides_dir is not None:
+        guides_src = Path(guides_dir).resolve(strict=True)
+        if not guides_src.is_dir():
+            raise ValueError(f"guides_dir is not a directory: {guides_src}")
+        if guides_src == host_dir or guides_src.is_relative_to(host_dir):
+            raise ValueError("guides_dir cannot point inside host_private_dir")
 
     package_id = str(plan.get("package_id") or "").strip()
     project_id = str(plan.get("project_id") or "").strip()
@@ -139,6 +672,7 @@ def export_package(
     host_snapshot: list[dict[str, Any]] = []
     seen_identities: set[tuple[str, str, str]] = set()
     seen_table_paths: dict[Path, str] = {}
+    table_token_patterns: dict[str, str] = {}
 
     for table in tables:
         if not isinstance(table, dict):
@@ -176,6 +710,7 @@ def export_package(
             token_regex = re.compile(raw_pattern)
         except re.error as exc:
             raise ValueError(f"invalid token_pattern regex for table {tid}: {exc}") from exc
+        table_token_patterns[f"{tid}::{domain}"] = raw_pattern
 
         headers, rows_by_key = read_canonical_table(csv_path, mapping)
         if speaker_col and speaker_col not in headers:
@@ -278,6 +813,12 @@ def export_package(
     if not tasks:
         raise ValueError("no eligible tasks found for export under declared scope")
 
+    hygiene = scan_pre_export_hygiene(tasks)
+    if strict_hygiene and hygiene["stub_hit_count"] > 0:
+        raise ValueError(
+            f"pre-export hygiene check failed: {hygiene['stub_hit_count']} unstripped engine stub(s) detected"
+        )
+
     out_dir.mkdir(parents=True, exist_ok=True)
     host_dir.mkdir(parents=True, exist_ok=True)
 
@@ -286,28 +827,32 @@ def export_package(
         for t in tasks:
             stream.write(json.dumps(t, ensure_ascii=False) + "\n")
 
-    manifest = {
-        "schema": SCHEMA,
-        "package_id": package_id,
-        "project_id": project_id,
-        "scope": scope,
-        "task_count": len(tasks),
-        "tasks_sha256": digest(tasks_path.read_bytes()),
-    }
-    manifest_path = out_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if guides_src is not None:
+        guides_dest = out_dir / "guides"
+        guides_dest.mkdir(parents=True, exist_ok=True)
+        for item in sorted(guides_src.rglob("*")):
+            if item.is_file() and "__pycache__" not in item.parts:
+                rel_guide = item.relative_to(guides_src)
+                target_guide = guides_dest / rel_guide
+                target_guide.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, target_guide)
 
-    host_manifest = {
-        "schema": SCHEMA,
-        "package_id": package_id,
-        "project_id": project_id,
-        "scope": scope,
-        "task_count": len(tasks),
-        "tasks_sha256": manifest["tasks_sha256"],
-        "tasks": host_snapshot,
-    }
-    host_manifest_path = host_dir / "host-manifest.json"
-    host_manifest_path.write_text(json.dumps(host_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_source_collisions_csv(out_dir, hygiene["source_collisions"])
+
+    batches_meta = None
+    if batch:
+        batches_meta = _write_batches(
+            out_dir,
+            tasks,
+            max_rows=max_batch_rows,
+            max_bytes=max_batch_bytes,
+            source_language=source_language,
+            target_language=target_language,
+            reference_languages=list(reference_languages or []),
+        )
+
+    if emit_checker:
+        _emit_generic_checker(out_dir)
 
     # Write instructions for the receiving external agent
     instructions_path = out_dir / "INSTRUCTIONS.md"
@@ -316,8 +861,8 @@ def export_package(
     instructions_text = (
         "# External Translation Task Instructions\n\n"
         "## General Contract\n"
-        "1. Read tasks from `tasks.jsonl` line-by-line.\n"
-        "2. Translate each `source` into Vietnamese, preserving exact tone, terminology, and protected tokens.\n"
+        "1. Read tasks from `tasks.jsonl` line-by-line (or `batches.json` / `batches/*.jsonl` if present).\n"
+        "2. Translate each `source` into target language, preserving exact tone, terminology, and protected tokens.\n"
         "3. Output format: exactly one JSON object per task in `results.jsonl`:\n"
         '   {"package_id": "...", "translation_id": "...", "domain": "...", "key": "...", '
         '"source_sha256": "...", "candidate_target": "...", "candidate_status": "completed|refused|needs_context", "notes": "..."}\n\n'
@@ -345,6 +890,63 @@ def export_package(
         )
 
     instructions_path.write_text(instructions_text, encoding="utf-8")
+
+    # Compute hashes for all outbound artifacts before writing manifest.json and SHA256SUMS
+    files_sha256: dict[str, str] = {}
+    for p in sorted(out_dir.rglob("*")):
+        if p.is_file() and p.name not in {"manifest.json", "SHA256SUMS", ".export-complete"}:
+            files_sha256[p.relative_to(out_dir).as_posix()] = digest(p.read_bytes())
+
+    manifest: dict[str, Any] = {
+        "schema": SCHEMA,
+        "package_id": package_id,
+        "project_id": project_id,
+        "scope": scope,
+        "source_language": source_language,
+        "target_language": target_language,
+        "reference_languages": list(reference_languages or []),
+        "task_count": len(tasks),
+        "tasks_sha256": files_sha256["tasks.jsonl"],
+        "token_patterns": table_token_patterns,
+        "hygiene_summary": {
+            "stub_hit_count": hygiene["stub_hit_count"],
+            "curly_apostrophe_key_count": hygiene["curly_apostrophe_key_count"],
+            "source_collision_groups": hygiene["source_collision_groups"],
+        },
+        "files_sha256": files_sha256,
+    }
+    if batches_meta is not None:
+        manifest["batches_file"] = "batches.json"
+        manifest["batch_count"] = batches_meta["batch_count"]
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    files_sha256["manifest.json"] = digest(manifest_path.read_bytes())
+    sha_lines = [f"{files_sha256[k]}  {k}\n" for k in sorted(files_sha256)]
+    (out_dir / "SHA256SUMS").write_text("".join(sha_lines), encoding="utf-8", newline="\n")
+
+    zip_sha256: str | None = None
+    if zip_dest is not None:
+        zip_dest.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for p in sorted(out_dir.rglob("*")):
+                if p.is_file() and p.name != ".export-complete":
+                    zf.write(p, arcname=p.relative_to(out_dir).as_posix())
+        zip_sha256 = digest(zip_dest.read_bytes())
+
+    _write_prompt_for_dich(host_dir, out_dir, zip_dest, manifest, zip_sha256)
+
+    host_manifest = {
+        "schema": SCHEMA,
+        "package_id": package_id,
+        "project_id": project_id,
+        "scope": scope,
+        "task_count": len(tasks),
+        "tasks_sha256": manifest["tasks_sha256"],
+        "tasks": host_snapshot,
+    }
+    host_manifest_path = host_dir / "host-manifest.json"
+    host_manifest_path.write_text(json.dumps(host_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     # Write completion sentinel markers with verification payload
     host_manifest_bytes = host_manifest_path.read_bytes()
@@ -451,141 +1053,153 @@ def validate_return(
     candidates: dict[tuple[str, str, str], dict[str, Any]] = {}
     seen_return_identities: set[tuple[str, str, str]] = set()
     errors: list[str] = []
+    warnings: list[str] = []
     received_rows = 0
     valid_completed_count = 0
     valid_refused_count = 0
     valid_needs_context_count = 0
 
-    with res_file.open("r", encoding="utf-8") as stream:
-        for line_no, line in enumerate(stream, start=1):
-            line = line.strip()
-            if not line:
+    try:
+        result_lines = _open_results_lines(res_file)
+    except Exception as exc:
+        raise ValueError(f"failed to read candidate results '{res_file.name}': {exc}") from exc
+
+    for line_no, line in enumerate(result_lines, start=1):
+        line = line.strip()
+        if not line:
+            continue
+        received_rows += 1
+        try:
+            row = json.loads(line)
+        except Exception as exc:
+            errors.append(f"Line {line_no}: invalid JSON - {exc}")
+            continue
+
+        if not isinstance(row, dict):
+            errors.append(f"Line {line_no}: candidate row must be a JSON object")
+            continue
+
+        pkg = row.get("package_id")
+        if not isinstance(pkg, str) or pkg != package_id:
+            errors.append(f"Line {line_no}: package_id mismatch (expected '{package_id}', got '{pkg}')")
+            continue
+
+        raw_tid = row.get("translation_id")
+        raw_dom = row.get("domain")
+        raw_k = row.get("key")
+        if not isinstance(raw_tid, str) or not isinstance(raw_dom, str) or not isinstance(raw_k, str):
+            errors.append(f"Line {line_no}: translation_id, domain, and key must be non-null strings")
+            continue
+
+        identity = (raw_tid, raw_dom, raw_k)
+
+        if identity in seen_return_identities:
+            errors.append(f"Line {line_no}: duplicate candidate identity {identity}")
+            continue
+        seen_return_identities.add(identity)
+        if identity not in expected_tasks:
+            errors.append(f"Line {line_no}: unknown task identity {identity}")
+            continue
+
+        task_meta = expected_tasks[identity]
+        src_sha = row.get("source_sha256")
+        if not isinstance(src_sha, str) or src_sha != task_meta["source_sha256"]:
+            errors.append(f"Line {line_no}: source_sha256 mismatch for {identity} (stale candidate)")
+            continue
+
+        # Verify against on-disk canonical CSV
+        rel_path = task_meta["path"]
+        on_disk_table = canonical_rows_on_disk.get(rel_path, {})
+        on_disk_row = on_disk_table.get(raw_k)
+        if on_disk_row is None:
+            errors.append(f"Line {line_no}: row missing from canonical CSV on disk: {identity}")
+            continue
+
+        src_col = task_meta["mapping"]["source_column"]
+        tgt_col = task_meta["mapping"]["target_column"]
+        state_col = task_meta["mapping"]["state_column"]
+
+        current_src_sha = digest(on_disk_row.get(src_col) or "")
+        if current_src_sha != task_meta["source_sha256"]:
+            errors.append(f"Line {line_no}: canonical source on disk has drifted since export for {identity}")
+            continue
+
+        current_tgt_sha = digest(on_disk_row.get(tgt_col) or "")
+        if current_tgt_sha != task_meta["target_sha256"]:
+            errors.append(f"Line {line_no}: canonical target on disk was modified concurrently for {identity}")
+            continue
+
+        current_state = str(on_disk_row.get(state_col) or "").strip()
+        if current_state != task_meta["state"]:
+            errors.append(f"Line {line_no}: canonical state on disk was modified concurrently for {identity}")
+            continue
+
+        status = row.get("candidate_status")
+        if not isinstance(status, str) or status not in CANDIDATE_STATUSES:
+            errors.append(f"Line {line_no}: invalid candidate_status '{status}' for {identity}")
+            continue
+
+        target = row.get("candidate_target")
+        notes = row.get("notes")
+
+        if target is not None and not isinstance(target, str):
+            errors.append(f"Line {line_no}: candidate_target must be a string for {identity}")
+            continue
+        target_str = target or ""
+
+        if notes is not None and not isinstance(notes, str):
+            errors.append(f"Line {line_no}: notes must be a string for {identity}")
+            continue
+        notes_str = notes or ""
+
+        if status == "refused":
+            if target_str != "":
+                errors.append(f"Line {line_no}: refused candidate must have empty target for {identity}")
                 continue
-            received_rows += 1
-            try:
-                row = json.loads(line)
-            except Exception as exc:
-                errors.append(f"Line {line_no}: invalid JSON - {exc}")
+            if not notes_str.strip():
+                errors.append(f"Line {line_no}: refused candidate must provide refusal reason in notes for {identity}")
+                continue
+            valid_refused_count += 1
+        elif status == "needs_context":
+            if not notes_str.strip():
+                errors.append(f"Line {line_no}: needs_context candidate must provide clarifying context question in notes for {identity}")
+                continue
+            valid_needs_context_count += 1
+        elif status == "completed":
+            if target is None:
+                errors.append(f"Line {line_no}: completed candidate missing candidate_target for {identity}")
                 continue
 
-            if not isinstance(row, dict):
-                errors.append(f"Line {line_no}: candidate row must be a JSON object")
-                continue
-
-            pkg = row.get("package_id")
-            if not isinstance(pkg, str) or pkg != package_id:
-                errors.append(f"Line {line_no}: package_id mismatch (expected '{package_id}', got '{pkg}')")
-                continue
-
-            raw_tid = row.get("translation_id")
-            raw_dom = row.get("domain")
-            raw_k = row.get("key")
-            if not isinstance(raw_tid, str) or not isinstance(raw_dom, str) or not isinstance(raw_k, str):
-                errors.append(f"Line {line_no}: translation_id, domain, and key must be non-null strings")
-                continue
-
-            identity = (raw_tid, raw_dom, raw_k)
-
-            if identity in seen_return_identities:
-                errors.append(f"Line {line_no}: duplicate candidate identity {identity}")
-                continue
-            seen_return_identities.add(identity)
-            if identity not in expected_tasks:
-                errors.append(f"Line {line_no}: unknown task identity {identity}")
-                continue
-
-            task_meta = expected_tasks[identity]
-            src_sha = row.get("source_sha256")
-            if not isinstance(src_sha, str) or src_sha != task_meta["source_sha256"]:
-                errors.append(f"Line {line_no}: source_sha256 mismatch for {identity} (stale candidate)")
-                continue
-
-            # Verify against on-disk canonical CSV
-            rel_path = task_meta["path"]
-            on_disk_table = canonical_rows_on_disk.get(rel_path, {})
-            on_disk_row = on_disk_table.get(raw_k)
-            if on_disk_row is None:
-                errors.append(f"Line {line_no}: row missing from canonical CSV on disk: {identity}")
-                continue
-
-            src_col = task_meta["mapping"]["source_column"]
-            tgt_col = task_meta["mapping"]["target_column"]
-            state_col = task_meta["mapping"]["state_column"]
-
-            current_src_sha = digest(on_disk_row.get(src_col) or "")
-            if current_src_sha != task_meta["source_sha256"]:
-                errors.append(f"Line {line_no}: canonical source on disk has drifted since export for {identity}")
-                continue
-
-            current_tgt_sha = digest(on_disk_row.get(tgt_col) or "")
-            if current_tgt_sha != task_meta["target_sha256"]:
-                errors.append(f"Line {line_no}: canonical target on disk was modified concurrently for {identity}")
-                continue
-
-            current_state = str(on_disk_row.get(state_col) or "").strip()
-            if current_state != task_meta["state"]:
-                errors.append(f"Line {line_no}: canonical state on disk was modified concurrently for {identity}")
-                continue
-
-            status = row.get("candidate_status")
-            if not isinstance(status, str) or status not in CANDIDATE_STATUSES:
-                errors.append(f"Line {line_no}: invalid candidate_status '{status}' for {identity}")
-                continue
-
-            target = row.get("candidate_target")
-            notes = row.get("notes")
-
-            if target is not None and not isinstance(target, str):
-                errors.append(f"Line {line_no}: candidate_target must be a string for {identity}")
-                continue
-            target_str = target or ""
-
-            if notes is not None and not isinstance(notes, str):
-                errors.append(f"Line {line_no}: notes must be a string for {identity}")
-                continue
-            notes_str = notes or ""
-
-            if status == "refused":
-                if target_str != "":
-                    errors.append(f"Line {line_no}: refused candidate must have empty target for {identity}")
-                    continue
-                if not notes_str.strip():
-                    errors.append(f"Line {line_no}: refused candidate must provide refusal reason in notes for {identity}")
-                    continue
-                valid_refused_count += 1
-            elif status == "needs_context":
-                if not notes_str.strip():
-                    errors.append(f"Line {line_no}: needs_context candidate must provide clarifying context question in notes for {identity}")
-                    continue
-                valid_needs_context_count += 1
-            elif status == "completed":
-                if target is None:
-                    errors.append(f"Line {line_no}: completed candidate missing candidate_target for {identity}")
-                    continue
-
-                # Check whitespace identity exception (same as editor v2)
-                src_val_check = on_disk_row.get(src_col) or ""
-                if not target_str.strip():
-                    if src_val_check.isspace() and target_str == src_val_check:
-                        pass
-                    else:
-                        errors.append(f"Line {line_no}: completed candidate cannot have blank target for {identity}")
-                        continue
-
-                # Exact token multiset matching using declared token_pattern
-                token_regex = re.compile(task_meta["token_pattern"])
-                expected_tokens = task_meta.get("protected_tokens", [])
-                target_tokens = [m.group(0) for m in token_regex.finditer(target_str)]
-                if Counter(expected_tokens) != Counter(target_tokens):
-                    errors.append(
-                        f"Line {line_no}: token multiset mismatch for {identity} "
-                        f"(expected {Counter(expected_tokens)}, got {Counter(target_tokens)})"
-                    )
+            # Check whitespace identity exception (same as editor v2)
+            src_val_check = on_disk_row.get(src_col) or ""
+            if not target_str.strip():
+                if src_val_check.isspace() and target_str == src_val_check:
+                    pass
+                else:
+                    errors.append(f"Line {line_no}: completed candidate cannot have blank target for {identity}")
                     continue
 
-                valid_completed_count += 1
+            # Exact token multiset matching using declared token_pattern
+            token_regex = re.compile(task_meta["token_pattern"])
+            expected_tokens = task_meta.get("protected_tokens", [])
+            target_tokens = [m.group(0) for m in token_regex.finditer(target_str)]
+            if Counter(expected_tokens) != Counter(target_tokens):
+                errors.append(
+                    f"Line {line_no}: token multiset mismatch for {identity} "
+                    f"(expected {Counter(expected_tokens)}, got {Counter(target_tokens)})"
+                )
+                continue
 
-            candidates[identity] = row
+            if (
+                target_str != src_val_check
+                and src_val_check.strip()
+                and _PUNCT_STRIP_RE.sub("", target_str) == _PUNCT_STRIP_RE.sub("", src_val_check)
+            ):
+                warnings.append(f"Line {line_no}: punctuation-only padding vs source for {identity}")
+
+            valid_completed_count += 1
+
+        candidates[identity] = row
 
     missing_tasks = set(expected_tasks) - set(candidates)
     integrity_errors = list(errors)
@@ -627,6 +1241,7 @@ def validate_return(
         "missing_identities": [list(x) for x in sorted(missing_tasks)],
         "errors": errors,
         "integrity_errors": integrity_errors,
+        "warnings": warnings,
     }
     return report
 
@@ -811,6 +1426,16 @@ def main() -> int:
     export_p.add_argument("--outbound", type=Path, required=True)
     export_p.add_argument("--host-private", type=Path, required=True)
     export_p.add_argument("--scope", choices=["full", "exception"], default="full")
+    export_p.add_argument("--guides-dir", type=Path, default=None)
+    export_p.add_argument("--batch", action="store_true")
+    export_p.add_argument("--max-batch-rows", type=int, default=800)
+    export_p.add_argument("--max-batch-bytes", type=int, default=120_000)
+    export_p.add_argument("--emit-checker", action="store_true")
+    export_p.add_argument("--zip-out", type=Path, default=None)
+    export_p.add_argument("--strict-hygiene", action="store_true")
+    export_p.add_argument("--source-language", default="en")
+    export_p.add_argument("--target-language", default="vi")
+    export_p.add_argument("--reference-languages", nargs="*", default=[])
 
     val_p = subparsers.add_parser("validate")
     val_p.add_argument("--workspace", type=Path, required=True)
@@ -828,7 +1453,23 @@ def main() -> int:
     try:
         if args.action == "export":
             plan = json.loads(args.plan.read_text(encoding="utf-8"))
-            res = export_package(args.workspace, plan, args.outbound, args.host_private, scope=args.scope)
+            res = export_package(
+                args.workspace,
+                plan,
+                args.outbound,
+                args.host_private,
+                scope=args.scope,
+                guides_dir=args.guides_dir,
+                batch=args.batch,
+                max_batch_rows=args.max_batch_rows,
+                max_batch_bytes=args.max_batch_bytes,
+                emit_checker=args.emit_checker,
+                zip_out=args.zip_out,
+                strict_hygiene=args.strict_hygiene,
+                source_language=args.source_language,
+                target_language=args.target_language,
+                reference_languages=args.reference_languages,
+            )
             print(json.dumps({"result": "exported", "manifest": res, "canonical_modified": False}, ensure_ascii=False))
             return 0
         elif args.action == "validate":

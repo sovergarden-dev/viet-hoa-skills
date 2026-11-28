@@ -84,6 +84,7 @@ Khi thực hiện dịch bằng **Phương án 1 (Local continuous cron)**, sau 
 
 ### Thư mục Host-Private (lưu nội bộ tại Host):
 - `host-manifest.json`: Snapshot đầy đủ ánh xạ cột (`mapping`), regex token (`token_pattern`), trạng thái ban đầu (`state`), hash nguồn/đích hiện tại, và nội dung nguồn đối chiếu.
+- `PROMPT_FOR_DICH.txt`: Prompt sẵn sàng copy-paste để giao việc cho Antigravity (`/dich`), ghi đúng `package_id`, số dòng, đường dẫn gói (`outbound/` hoặc `.zip`), SHA-256 và quy tắc biên giới; chỉ nằm trong `host_private/`, không bao giờ lọt vào `outbound/`.
 - `.export-complete`: Marker nội bộ chứa chữ ký kép (`package_id`, `tasks_sha256`, `host_manifest_sha256`). Validator từ chối thẩm định nếu marker bị thiếu, hỏng, hoặc hash manifest bị sai lệch.
 
 ---
@@ -149,7 +150,18 @@ Khi xuất gói ngoại lệ có chứa dòng `preserve_explicit_content: true`,
 
 ---
 
-## 7. Giới hạn Vận hành & Concurrency (Known Operational Limits)
+## 7. Tùy chọn Nâng cao Handoff v2 (Batch, Guides, Checker, `.zip` Return)
+
+`scripts/external_agent_handoff.py` hỗ trợ các tham số mở rộng (giữ tương thích ngược 100% với luồng v1):
+
+- **`--guides-dir <dir>`:** Nhúng thư mục tài liệu hướng dẫn (`glossary`, `style`, `pronoun-matrix`...) vào `outbound/guides/`.
+- **`--batch` (kèm `--max-batch-rows`, `--max-batch-bytes`, `--source-language`, `--target-language`, `--reference-languages`):** Tự chia `tasks.jsonl` thành `batches/batch_001.jsonl` ... và xuất `batches.json` chuẩn để receiver (`dich`) nạp trực tiếp không cần tự cắt lô thủ công.
+- **`--emit-checker`:** Đính kèm `return_rules.py` và `check_return.py` phi-project (tổng quát theo `manifest.json`) để receiver tự kiểm token, newline, ký tự lỗi `\ufffd` và cảnh báo punctuation-only padding bypass trước khi trả ZIP.
+- **`--zip-out <path.zip>`:** Đóng gói sạch thư mục `outbound/` thành file `.zip` kèm `SHA256SUMS` và `files_sha256` trong `manifest.json`.
+- **Pre-export hygiene & source collision ledger:** Tự quét chuỗi engine stub (`/!\ WARNING /!\ Text not localized`...), key chứa dấu nháy cong `U+2019`, và xuất `guides/source-collisions.csv` nếu cùng một `source` xuất hiện ở nhiều key/ngữ cảnh để receiver không sao chép mù. Bật `--strict-hygiene` để chặn export nếu còn stub chưa triage.
+- **`validate --results <results.jsonl|return.zip>`:** Nhận trực tiếp cả `.jsonl` lẫn `.zip` chứa một `results.jsonl` (có giới hạn chống zip-bomb), đồng thời phát hiện cảnh báo `punctuation-only padding` (thêm dấu chấm/khoảng trắng để lách check trùng nguồn).
+
+## 8. Giới hạn Vận hành & Concurrency (Known Operational Limits)
 
 - **Offline Concurrency:** Module hoạt động hoàn toàn ở chế độ ngoại tuyến (offline snapshot). Việc kiểm tra xung đột dựa trên hash nguồn/đích hiện thời của CSV canonical trên đĩa (`source_sha256`, `target_sha256`, `state`). Nếu có tiến trình khác ghi đè canonical trong thời gian external agent đang dịch, validator sẽ từ chối với lỗi drift.
 - **Không Tự Động Merge:** Kết quả thẩm định thành công chỉ xác nhận tính hợp lệ về mặt cấu trúc và token của candidate stream (`production_merge_supported: False`, `canonical_modified: False`). Việc xem xét đưa vào bản dịch chính thức bắt buộc phải qua khâu review / editor chuyên biệt.

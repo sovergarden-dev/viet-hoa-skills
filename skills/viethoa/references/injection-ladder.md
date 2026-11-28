@@ -26,6 +26,8 @@ step=3 asset=pakchunk0 hash=abc123 key=UI/START shot=menu.png bucket=string_not_
 
 QA ngôn ngữ sau cron: người xem là cổng bắt buộc. Model thứ hai có thể dùng dò lỗi thừa, nhưng không thay người xem chốt.
 
+Khi người dùng chọn tự chơi để nghiệm thu, dừng điều khiển desktop ngay. Nếu bản thử đã mở và cách ly save đã được xác minh, giữ nguyên phiên đó; nêu cửa sổ, đường dẫn đúng và 2–3 checkpoint ngắn. Không cài vào bản Steam để tiện test, không chạy lại để kiếm ảnh, không biến ảnh menu thành PASS của hội thoại, video hay font khác.
+
 ## Font ownership
 
 Sau khi text path được chứng minh, `fonttv` quyết định route A/B/C và P1/P2. Không áp luật donor P2 cho P1 thay trọn glyph. Không nhập tọa độ atlas từ case khác.

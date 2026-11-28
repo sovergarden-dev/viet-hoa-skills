@@ -12,7 +12,7 @@ A high-capability interactive reviewer is not implicitly the right unattended tr
 - Keep interactive consultation routing separate. Do not infer an unattended model from CDP UI evidence, a reviewer E2E, or a similarly named model on another provider.
 - Never silently retry a failed packet with another model, another provider, higher reasoning, Fast/service tier, or a smaller semantic payload.
 
-For the user's Postman policy: `gpt-5.6-sol` is consultation-only. Unattended translation may use only `gpt-5.6-terra`, `gpt-5.6-luna`, or `gpt-5.4`; production changes still require an exact bridge mapping capture and a like-for-like benchmark before they replace the current pin.
+Select the provider and model from the current project's explicit authorization. Verify the effective bridge route and pin it for the worker; before changing a production pin, capture the exact mapping and run a like-for-like benchmark. Do not apply a blanket model-family ban across projects.
 
 ## Route proof
 

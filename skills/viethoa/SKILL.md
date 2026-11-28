@@ -1,14 +1,14 @@
 ---
 name: viethoa
-description: "Use when translating a game into Vietnamese end-to-end (source-faithful; anti-domestication)."
-version: 2.24.1
+description: "Use for source-faithful Vietnamese game translation."
+version: 2.25.0
 contract_version: "1.0.0"
 author: Hermes Agent, sovergarden-dev contributors
 license: MIT
 metadata:
   hermes:
     tags: [game-localization, vietnamese, unity, unreal, adobe-air, patch-packaging]
-    related_skills: [game-localization, game-localization-review-workflows, bientaptay, fonttv, buildpatch, cron-tuning]
+    related_skills: [bientaptay, fonttv, buildpatch, cron-tuning]
 ---
 
 # Việt hóa game (Source-Faithful Localization)
@@ -60,9 +60,17 @@ Không nạp toàn bộ references khi khởi động. Chỉ nạp file tương 
 - **Phong cách dịch & Tên riêng:** `references/source-faithful-translation-policy.md`, `references/name-provenance-policy.md`
 - **Ma trận Xưng hô & Kiểm định:** `references/pronoun-consistency-policy.md`, `templates/pronoun-matrix-template.json`
 - **Canonical Merge & Validation:** `references/canonical-validation-and-merge-protocol.md`
-- **Động cơ Engine chuyên sâu:** `references/engine-guides/unity-addressables-and-tmp-guide.md`, `references/injection-ladder.md`
+- **Động cơ Engine chuyên sâu:** Unity Addressables/StreamingAssets `references/engine-guides/unity-addressables-and-tmp-guide.md`; Unity IL2CPP TypeTree/I2 `references/engine-guides/unity-il2cpp-typetree-and-i2-guide.md`; Unity TMP/Font/IMGUI/Pixel `references/engine-guides/unity-tmp-sdf-and-font-guide.md`; Unreal `references/engine-guides/unreal-pak-and-iostore-guide.md` (kèm `references/unreal-legacy-ini-cue-vtt-handoff.md` khi có INI/CUE/VTT) và `references/injection-ladder.md`.
 - **Tự động hóa Cron (Plan 1):** `references/translation-execution-modes.md`, `references/unattended-model-routing-and-prompt-budget.md`, `references/deterministic-batch-lifecycle.md`
+- **Bàn giao Agent ngoài (Plan 2):** `references/generic-external-agent-handoff.md` (`scripts/external_agent_handoff.py`)
 - **Bàn giao Biên tập viên:** `references/editor-handoff-protocol.md`
+
+## Kỷ luật Context, Consumer & Bố cục (Lessons Learned)
+
+- **Compact Stdout & Tool Discipline:** Khi chạy script/thử nghiệm qua terminal hoặc Python, chỉ in tóm tắt JSON hoặc đếm số; ghi chi tiết dài ra `reports/` thay vì xả chục KB ra chat. Ưu tiên kiểm tra cấu trúc bằng script trước khi dùng `computer_use`.
+- **Consumer-First Exclusion:** Không loại trừ bảng/INI chỉ dựa theo tên file nền tảng (như `Mobile_UI.ini`) hoặc tên biến khi chưa quét consumer widget trong asset đã nấu; tách riêng engine stubs (`/!\ WARNING /!\ Text not localized`) ra khỏi hàng đợi dịch người dùng.
+- **Ranh giới Font vs UI Fixed-Box Layout:** Nếu mọi dấu tiếng Việt đã hiển thị đúng nhưng chữ đè hoặc tràn khung (journal, menu hộp cố định), kiểm thuộc tính widget (`ShrinkToFit`, page bounds) trong asset trước khi thu nhỏ font hay rút gọn nghĩa dịch.
+- **Shortcut QA Người dùng & Lưu Save:** Khi user chọn tự chơi nghiệm thu, dừng điều khiển desktop ngay; cung cấp đường dẫn bản sao và shortcut gắn `-UserDir` tách biệt khỏi Steam/cloud save gốc kèm 2–3 điểm kiểm tra.
 
 ## Operational Routing & Core Policy Pointers
 
@@ -75,7 +83,8 @@ Mọi tiến trình tự động hóa và phân luồng tuân thủ các chỉ d
 - **Bounded Continuous Run & Cron:** Vận hành theo `cron-tuning` và `references/translation-execution-modes.md` cho bounded continuous run và prompt budget.
 - **Deterministic Batch Lifecycle:** `references/deterministic-batch-lifecycle.md` bắt buộc atomic commit, self-pause và kiểm tra hoàn thành gỡ cron.
 - **English-Source Semantic Policy:** `references/english-source-semantic-policy.md` quản lý locked terms và giữ nguyên định danh gốc.
-- **Safety & Handoff:** Quét rào cản kiểm duyệt bằng `scripts/plan1_safety_detector.py`; phân luồng ngoại lệ qua `scripts/external_agent_handoff.py`.
+- **Safety & Handoff:** Quét rào cản kiểm duyệt bằng `scripts/plan1_safety_detector.py`; bàn giao agent ngoài qua `references/generic-external-agent-handoff.md` và `scripts/external_agent_handoff.py`.
+- **Lazy Reference Routing:** Tra cứu đúng nhánh reference trong `references/task-reference-map.md`.
 
 ## Checklist Nghiệm thu (Release Gate)
 
