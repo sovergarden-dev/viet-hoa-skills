@@ -125,7 +125,8 @@ class InstallerLock:
         self._handle = None
 
     def __enter__(self) -> "InstallerLock":
-        import msvcrt
+        if self._handle is not None:
+            raise SwapError(f"already holding {self.path}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle = self.path.open("a+b")
         try:
@@ -134,7 +135,12 @@ class InstallerLock:
                 handle.write(b"\0")
                 handle.flush()
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             handle.close()
             raise SwapError(f"another installer holds {self.path}") from error
@@ -142,12 +148,16 @@ class InstallerLock:
         return self
 
     def __exit__(self, exc_type, exc, traceback) -> None:
-        import msvcrt
         if self._handle is None:
             return
         try:
-            self._handle.seek(0)
-            msvcrt.locking(self._handle.fileno(), msvcrt.LK_UNLCK, 1)
+            if os.name == "nt":
+                import msvcrt
+                self._handle.seek(0)
+                msvcrt.locking(self._handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
         finally:
             self._handle.close()
             self._handle = None
