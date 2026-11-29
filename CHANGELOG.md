@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.1] - 2026-11-29
 
 ### Added
 - **antigravity-skills & bridge:** Versioned Antigravity `dich` skill into `antigravity-skills/dich/` and added a 5-row Hermes↔`dich` end-to-end integration test (`tools/tests/test_hermes_dich_bridge.py`) covering `external_agent_handoff.py`, `PROMPT_FOR_DICH.txt`, `prep_units.py`, Pass 1/2 checkpoints, `finalize_return.py`, and `validate_return`.
@@ -12,10 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **buildpatch:** Added `skills/buildpatch/scripts/tests/test_chassis_compile.py` verifying .NET 8 `InstallerChassis` compilation, `--layout-probe`, `--render-probe`, `verify_installer_gui_layout.py`, and `verify_signature.py` on Windows hosts.
 
 ### Changed
-- **ci:** Upgraded `actions/checkout` to `v7.0.1` (`node24`) and `actions/setup-python` to `v7.1.0` (`node24`) across both jobs in `.github/workflows/ci.yml`, and wired `skills/buildpatch/scripts/tests` plus `antigravity-skills/dich/scripts` tests into `hygiene-and-contracts`.
-- **docs:** Updated `README.md` §2 monorepo tree with `tools/sync_hermes.py`, `tools/package_release.py`, and `antigravity-skills/dich/`.
+- **ci:** Installed `numpy`, `pillow`, `fonttools`, and `uharfbuzz` for `fonttv` tests, upgraded `actions/checkout` to `v7.0.1` (`node24`) and `actions/setup-python` to `v7.1.0` (`node24`) across both jobs in `.github/workflows/ci.yml`, and wired `skills/buildpatch/scripts/tests` plus `antigravity-skills/dich/scripts` tests into `hygiene-and-contracts`.
+- **docs:** Updated `README.md` §2 monorepo tree with `tools/sync_hermes.py`, `tools/package_release.py`, and `antigravity-skills/dich/`, and pointed the standalone `viethoa` download link to `1.3.1`.
 
 ### Fixed
+- **bientaptay:** Added POSIX `fcntl` locking fallback in `InstallerLock` (`skills/bientaptay/scripts/template_swap.py`) so Linux CI runners execute lock tests without Windows `msvcrt`.
 - **buildpatch:** Fixed `CS0120` static-context compile errors (`S(8)` -> `form.S(8)`) on lines 560 and 583 of `skills/buildpatch/templates/InstallerChassis.cs`.
 
 ## [1.3.0] - 2026-11-29
