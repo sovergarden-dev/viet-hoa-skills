@@ -13,7 +13,7 @@ Không biến term-level keep thành whole-row passthrough. `source`, `content_t
 
 | `translation_policy` | Khi dùng | Target |
 |---|---|---|
-| `keep_identity` | Standalone exact key là proper noun; item name; named map/location/dungeon; skill/ability; Shell/skin; hoặc game-specific term đã khóa | Bằng source từng byte; không thêm danh xưng, dấu câu, singularize/pluralize |
+| `keep_identity` | Standalone exact key là proper noun; item name; named map/location/dungeon; skill/ability; Shell/skin; game-specific term đã khóa; hoặc văn bản mật mã/hệ chữ khác ngôn ngữ gốc (ví dụ Cherokee/Runic) được mọi bản chính thức giữ nguyên | Bằng source từng byte; không thêm danh xưng, dấu câu, singularize/pluralize |
 | `translate_with_locked_terms` | Dialogue/description/UI/action có chứa một hay nhiều locked English terms | Dịch toàn bộ phần generic; chỉ giữ các term được liệt kê |
 | `translate_full` | Dialogue, description, generic UI/action/stat, generic role/label | Dịch tự nhiên đầy đủ |
 | `exclude_or_keep_technical` | Identifier, asset/path, debug, placeholder-only, metadata/legal/credits/platform text mà policy yêu cầu giữ | Loại khỏi corpus nếu không player-facing; nếu phải giữ thì exact-key policy |
@@ -48,9 +48,10 @@ term,rule,scope,match_mode,aliases,reason,evidence
 Hermes tạo inventory và candidate policy; bên nhận handoff phải kiểm lại **trước Phase 1**:
 
 1. Audit toàn bộ `keep_identity`, mọi `needs_policy_context`, và collision có cùng source nhưng khác domain/key/content type.
-2. So current key, property/table path, neighboring labels, description/name pairing và glossary; không dùng source-only classification.
-3. Trả `policy-audit.csv` với `accepted`, `propose_change` hoặc `needs_context`, kèm lý do ngắn theo exact key.
-4. Chỉ đặt `policy_ready_for_bulk=true` khi mọi proposal đã được Hermes/user resolve, mọi row có `policy_status=locked`, và policy file mới có hash khóa.
+2. Quét trước khi xuất gói hai tín hiệu bỏ sót `keep_identity`: (a) dòng có chữ viết ngoài hệ chữ của `source_language` chiếm đa số (`>= 3` ký tự chữ không phải modifier và `>= 50%` sau khi bóc `protected_tokens` — cần quyết định gắn `keep_identity`/`exclude_or_keep_technical` trước khi bật `--strict-hygiene`), và (b) dòng bị bỏ trống/vắng mặt ở toàn bộ `.archive`/`.po` chính thức hoặc toàn bộ `guides/references/*.tsv` gom theo namespace. **Cấm đánh dấu mù** dòng chữ bình thường (như tiếng Anh chuẩn) chỉ vì vắng mặt trong bản dịch các ngôn ngữ khác thành `keep_identity` — chuỗi mới cập nhật/Early Access thường chưa có trong `.po` nhưng vẫn phải dịch.
+3. So current key, property/table path, neighboring labels, description/name pairing và glossary; không dùng source-only classification.
+4. Trả `policy-audit.csv` với `accepted`, `propose_change` hoặc `needs_context`, kèm lý do ngắn theo exact key.
+5. Chỉ đặt `policy_ready_for_bulk=true` khi mọi proposal đã được Hermes/user resolve, mọi row có `policy_status=locked`, và policy file mới có hash khóa.
 
 Routine `translate_full` có thể sampling theo domain; identity candidates phải review 100%. Phase 0 chỉ chạy một lần mỗi source/glossary version, không lặp cho từng packet.
 

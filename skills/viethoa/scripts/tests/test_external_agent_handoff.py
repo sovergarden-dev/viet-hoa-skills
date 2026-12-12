@@ -1190,6 +1190,272 @@ class HandoffV2EnhancementsTests(unittest.TestCase):
         self.assertIn(expected_zip_sha, zip_prompt)
         self.assertFalse((out_zip_dir / "PROMPT_FOR_DICH.txt").exists())
 
+    def test_export_rejects_misaligned_english_policy_domain_prefix(self):
+        csv_file = self.root / "combined.csv"
+        csv_file.write_text(
+            "uid,source,target,state,notes\n"
+            "ST_UI::Title,Guns of Eschaton™,,pending,\n"
+            "ST_UI::Play,Play Game,,pending,\n",
+            encoding="utf-8",
+        )
+        guides_dir = self.root / "guides"
+        guides_dir.mkdir()
+        (guides_dir / "english-policy.csv").write_text(
+            "domain,key,source_sha256,content_type,semantic_class,translation_policy,locked_english_terms,identity_expected,reason,evidence,policy_status\n"
+            f"ST_UI,Title,{m.digest('Guns of Eschaton™')},ui_short,identifier_or_brand,keep_identity,,Guns of Eschaton™,Title,ref,locked\n",
+            encoding="utf-8",
+        )
+        plan = {
+            "package_id": "pkg_bad_pol",
+            "project_id": "test_game",
+            "tables": [{
+                "translation_id": "goe",
+                "domain": "all",
+                "path": "combined.csv",
+                "mapping": {"key_column": "uid", "source_column": "source", "target_column": "target", "state_column": "state", "notes_column": "notes"},
+                "token_pattern": r"\{[0-9]+\}",
+            }],
+        }
+        with self.assertRaises(ValueError) as ctx:
+            m.export_package(self.root, plan, self.root / "out_bad_pol", self.root / "host_bad_pol", guides_dir=guides_dir)
+        self.assertIn("domain::key", str(ctx.exception))
+        self.assertFalse((self.root / "out_bad_pol").exists())
+
+    def test_export_and_validate_with_domain_column_and_aligned_policy(self):
+        csv_file = self.root / "multi_dom.csv"
+        csv_file.write_text(
+            "domain,key,source,target,state,notes\n"
+            "ST_UI,Title,Guns of Eschaton™,,pending,\n"
+            "ST_CODEX,Title,V.I.T.R.I.O.L.,,pending,\n"
+            "ST_UI,Hello,Hello {0},,pending,\n",
+            encoding="utf-8",
+        )
+        guides_dir = self.root / "guides_dom"
+        guides_dir.mkdir()
+        (guides_dir / "english-policy.csv").write_text(
+            "domain,key,source_sha256,content_type,semantic_class,translation_policy,locked_english_terms,identity_expected,reason,evidence,policy_status\n"
+            f"ST_UI,Title,{m.digest('Guns of Eschaton™')},ui_short,identifier_or_brand,keep_identity,,Guns of Eschaton™,Title,ref,locked\n"
+            f"ST_CODEX,Title,{m.digest('V.I.T.R.I.O.L.')},ui_short,identifier_or_brand,keep_identity,,V.I.T.R.I.O.L.,Acronym,ref,locked\n",
+            encoding="utf-8",
+        )
+        plan = {
+            "package_id": "pkg_domcol",
+            "project_id": "test_game",
+            "tables": [{
+                "translation_id": "goe",
+                "path": "multi_dom.csv",
+                "mapping": {"domain_column": "domain", "key_column": "key", "source_column": "source", "target_column": "target", "state_column": "state", "notes_column": "notes"},
+                "token_pattern": r"\{[0-9]+\}",
+            }],
+        }
+        out_dir = self.root / "out_domcol"
+        host_dir = self.root / "host_domcol"
+        mf = m.export_package(self.root, plan, out_dir, host_dir, guides_dir=guides_dir, emit_checker=True)
+        self.assertEqual(mf["task_count"], 3)
+        self.assertEqual(mf["hygiene_summary"]["unlisted_locked_identity_count"], 0)
+
+        results_path = self.root / "res_domcol.jsonl"
+        results_rows = [
+            {"package_id": "pkg_domcol", "translation_id": "goe", "domain": "ST_UI", "key": "Title", "source_sha256": m.digest("Guns of Eschaton™"), "candidate_target": "Guns of Eschaton™", "candidate_status": "completed", "notes": ""},
+            {"package_id": "pkg_domcol", "translation_id": "goe", "domain": "ST_CODEX", "key": "Title", "source_sha256": m.digest("V.I.T.R.I.O.L."), "candidate_target": "V.I.T.R.I.O.L.", "candidate_status": "completed", "notes": ""},
+            {"package_id": "pkg_domcol", "translation_id": "goe", "domain": "ST_UI", "key": "Hello", "source_sha256": m.digest("Hello {0}"), "candidate_target": "Xin chào {0}", "candidate_status": "completed", "notes": ""},
+        ]
+        results_path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results_rows), encoding="utf-8")
+        chk = subprocess.run([sys.executable, str(out_dir / "check_return.py"), str(out_dir), str(results_path)], capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        report = m.validate_return(self.root, host_dir / "host-manifest.json", results_path)
+        self.assertTrue(report["valid"], report)
+        self.assertEqual(report["completed"], 3)
+
+    def test_export_rejects_mismatched_keep_identity_expected_or_sha(self):
+        guides_dir = self.root / "guides_bad_exp"
+        guides_dir.mkdir()
+        (guides_dir / "english-policy.csv").write_text(
+            "domain,key,source_sha256,content_type,semantic_class,translation_policy,locked_english_terms,identity_expected,reason,evidence,policy_status\n"
+            "main,k1,,ui_short,identifier_or_brand,keep_identity,,Wrong Source Text,Mismatch,ref,locked\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError) as ctx:
+            m.export_package(self.root, self.plan, self.root / "out_bad_exp", self.root / "host_bad_exp", guides_dir=guides_dir)
+        self.assertIn("identity_expected mismatch", str(ctx.exception))
+
+        (guides_dir / "english-policy.csv").write_text(
+            "domain,key,source_sha256,content_type,semantic_class,translation_policy,locked_english_terms,identity_expected,reason,evidence,policy_status\n"
+            "main,k1,deadbeef,ui_short,identifier_or_brand,keep_identity,,Open the door,Bad sha,ref,locked\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError) as ctx2:
+            m.export_package(self.root, self.plan, self.root / "out_bad_sha", self.root / "host_bad_sha", guides_dir=guides_dir)
+        self.assertIn("source_sha256 mismatch", str(ctx2.exception))
+
+    def test_export_emits_policy_gap_warnings_for_unlisted_locked_ledger_names(self):
+        (self.root / "dlg.csv").write_text(
+            "key,speaker,source,target,state,notes\n"
+            "k_name,NPC,Bokor,,pending,\n"
+            "k_dlg,NPC,Hello friend,,pending,\n",
+            encoding="utf-8",
+        )
+        guides_dir = self.root / "guides_gaps"
+        guides_dir.mkdir()
+        (guides_dir / "name-provenance-ledger.csv").write_text(
+            "entity_id,source_form,source_script_or_language,project_origin_country,authorial_origin_country,native_authoritative_form,vi_canonical_form,decision_basis,evidence,locked,scope,notes\n"
+            "name_001,Bokor,Haitian Vodou,international,international,Bokor,Bokor,established_original_market,corpus,true,global,Sorcerer\n",
+            encoding="utf-8",
+        )
+        out_dir = self.root / "out_gaps"
+        mf = m.export_package(self.root, self.plan, out_dir, self.root / "host_gaps", guides_dir=guides_dir, strict_hygiene=False)
+        self.assertEqual(mf["hygiene_summary"]["unlisted_locked_identity_count"], 1)
+        warn_csv = out_dir / "guides" / "policy-gap-warnings.csv"
+        self.assertTrue(warn_csv.is_file())
+        self.assertIn("Bokor", warn_csv.read_text(encoding="utf-8"))
+        self.assertIn("guides/policy-gap-warnings.csv", mf["files_sha256"])
+
+        with self.assertRaises(ValueError):
+            m.export_package(self.root, self.plan, self.root / "out_gaps_strict", self.root / "host_gaps_strict", guides_dir=guides_dir, strict_hygiene=True)
+
+    def test_export_flags_non_source_script_gaps_and_ignores_modifiers_or_homoglyphs(self):
+        import csv
+
+        cher_src = "Bayou {0} ᎠᏂᏴᏫ ᏓᏂᏃᎮᎰ’Ꭲ ᏍᎩᎵ"
+        cher_listed = "ᎠᏂᏴᏫ ᏓᏂᏃᎮᎰ’Ꭲ"
+        hawaii_src = "Get some peace now Lanakila liʻiliʻi my friend"
+        homoglyph_src = "Recolle\u0441tion of the Exiles"
+
+        csv_path = self.root / "combined_script.csv"
+        csv_path.write_text(
+            "uid,source,target,state,notes\n"
+            f"ST_Codex_Cherokee::k1,{cher_src},,pending,\n"
+            f"ST_Codex_Cherokee::k_listed,{cher_listed},,pending,\n"
+            f"ST_Dlg::k_hawaii,{hawaii_src},,pending,\n"
+            f"ST_Item::k_homoglyph,{homoglyph_src},,pending,\n",
+            encoding="utf-8",
+        )
+        guides_dir = self.root / "guides_script"
+        guides_dir.mkdir()
+        policy_path = guides_dir / "english-policy.csv"
+        policy_path.write_text(
+            "domain,key,source_sha256,content_type,semantic_class,translation_policy,locked_english_terms,identity_expected,reason,evidence,policy_status\n"
+            f"all,ST_Codex_Cherokee::k_listed,{m.digest(cher_listed)},lore,cipher,keep_identity,,{cher_listed},Cherokee cipher,ref,locked\n",
+            encoding="utf-8",
+        )
+        plan = {
+            "package_id": "pkg_script",
+            "project_id": "test_game",
+            "tables": [{
+                "translation_id": "goe",
+                "domain": "all",
+                "path": "combined_script.csv",
+                "mapping": {"key_column": "uid", "source_column": "source", "target_column": "target", "state_column": "state", "notes_column": "notes"},
+                "token_pattern": r"\{[0-9]+\}",
+            }],
+        }
+
+        out_dir = self.root / "out_script_warn"
+        mf = m.export_package(self.root, plan, out_dir, self.root / "host_script_warn", guides_dir=guides_dir, strict_hygiene=False)
+        self.assertEqual(mf["hygiene_summary"]["non_source_script_gap_count"], 1)
+        warn_path = out_dir / "guides" / "policy-gap-warnings.csv"
+        self.assertTrue(warn_path.is_file())
+        self.assertIn("guides/policy-gap-warnings.csv", mf["files_sha256"])
+
+        with warn_path.open("r", encoding="utf-8", newline="") as stream:
+            warn_rows = list(csv.DictReader(stream))
+        self.assertEqual(len(warn_rows), 1)
+        self.assertEqual(warn_rows[0]["key"], "ST_Codex_Cherokee::k1")
+        self.assertTrue(warn_rows[0]["detected_script"].startswith("CHEROKEE("))
+        self.assertEqual(warn_rows[0]["suggested_policy"], "keep_identity")
+        self.assertEqual(warn_rows[0]["reason"], "non_source_script_without_keep_identity")
+
+        with self.assertRaisesRegex(ValueError, "non_source_script=1"):
+            m.export_package(self.root, plan, self.root / "out_script_strict", self.root / "host_script_strict", guides_dir=guides_dir, strict_hygiene=True)
+
+        # Adding k1 to english-policy.csv satisfies strict_hygiene and check_return.py
+        policy_path.write_text(
+            policy_path.read_text(encoding="utf-8")
+            + f"all,ST_Codex_Cherokee::k1,{m.digest(cher_src)},lore,cipher,keep_identity,,{cher_src},Cherokee cipher,ref,locked\n",
+            encoding="utf-8",
+        )
+        out_clean = self.root / "out_script_clean"
+        host_clean = self.root / "host_script_clean"
+        mf_clean = m.export_package(self.root, plan, out_clean, host_clean, guides_dir=guides_dir, strict_hygiene=True, emit_checker=True)
+        self.assertEqual(mf_clean["hygiene_summary"]["non_source_script_gap_count"], 0)
+        self.assertFalse((out_clean / "guides" / "policy-gap-warnings.csv").exists())
+
+        res_file = self.root / "res_script.jsonl"
+        rows = [
+            {"package_id": "pkg_script", "translation_id": "goe", "domain": "all", "key": "ST_Codex_Cherokee::k1", "source_sha256": m.digest(cher_src), "candidate_target": cher_src, "candidate_status": "completed", "notes": ""},
+            {"package_id": "pkg_script", "translation_id": "goe", "domain": "all", "key": "ST_Codex_Cherokee::k_listed", "source_sha256": m.digest(cher_listed), "candidate_target": cher_listed, "candidate_status": "completed", "notes": ""},
+            {"package_id": "pkg_script", "translation_id": "goe", "domain": "all", "key": "ST_Dlg::k_hawaii", "source_sha256": m.digest(hawaii_src), "candidate_target": "Tìm chút bình yên đi, Lanakila liʻiliʻi bạn tôi", "candidate_status": "completed", "notes": ""},
+            {"package_id": "pkg_script", "translation_id": "goe", "domain": "all", "key": "ST_Item::k_homoglyph", "source_sha256": m.digest(homoglyph_src), "candidate_target": "Ký ức của Kẻ Lưu Đày", "candidate_status": "completed", "notes": ""},
+        ]
+        res_file.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        chk = subprocess.run([sys.executable, str(out_clean / "check_return.py"), str(out_clean), str(res_file)], capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        report = m.validate_return(self.root, host_clean / "host-manifest.json", res_file)
+        self.assertTrue(report["valid"], report["errors"])
+        self.assertEqual(report["completed"], 4)
+
+    def test_export_emits_non_blocking_reference_untranslated_audit_and_annotates_script_gaps(self):
+        import csv
+
+        cher_src = "ᎠᏂᏴᏫ ᏓᏂᏃᎮᎰ’Ꭲ ᏍᎩᎵ"
+        csv_path = self.root / "combined_refs.csv"
+        csv_path.write_text(
+            "uid,source,target,state,notes\n"
+            f"ST_Codex_Cherokee::Lore1,{cher_src},,pending,\n"
+            "ST_UI::OldLine,Start Game,,pending,\n"
+            "ST_UI::NewPatchLine,Bonus Stats Effect,,pending,\n",
+            encoding="utf-8",
+        )
+        guides_dir = self.root / "guides_refs"
+        refs_dir = guides_dir / "references"
+        refs_dir.mkdir(parents=True)
+        (refs_dir / "ref_de.tsv").write_text("uid\tsource\ten\ttranslation\nST_UI::OldLine\tStart Game\tStart Game\tSpiel starten\n", encoding="utf-8")
+        (refs_dir / "ref_ja.tsv").write_text("uid\tsource\ten\ttranslation\nST_UI::OldLine\tStart Game\tStart Game\tゲーム開始\n", encoding="utf-8")
+
+        plan = {
+            "package_id": "pkg_refs",
+            "project_id": "test_game",
+            "tables": [{
+                "translation_id": "goe",
+                "domain": "all",
+                "path": "combined_refs.csv",
+                "mapping": {"key_column": "uid", "source_column": "source", "target_column": "target", "state_column": "state", "notes_column": "notes"},
+                "token_pattern": r"\{[0-9]+\}",
+            }],
+        }
+
+        out_warn = self.root / "out_refs_warn"
+        mf = m.export_package(self.root, plan, out_warn, self.root / "host_refs_warn", guides_dir=guides_dir, strict_hygiene=False)
+        self.assertEqual(mf["hygiene_summary"]["non_source_script_gap_count"], 1)
+        self.assertEqual(mf["hygiene_summary"]["untranslated_in_all_references_count"], 1)
+
+        with (out_warn / "guides" / "policy-gap-warnings.csv").open("r", encoding="utf-8", newline="") as stream:
+            warn_rows = list(csv.DictReader(stream))
+        self.assertEqual([r["key"] for r in warn_rows], ["ST_Codex_Cherokee::Lore1"])
+        self.assertEqual(warn_rows[0]["absent_in_all_references"], "true(2/2)")
+
+        with (out_warn / "guides" / "reference-untranslated-audit.csv").open("r", encoding="utf-8", newline="") as stream:
+            audit_rows = list(csv.DictReader(stream))
+        self.assertEqual([r["key"] for r in audit_rows], ["ST_UI::NewPatchLine"])
+        self.assertEqual(audit_rows[0]["namespace_prefix"], "ST_UI")
+        self.assertEqual(audit_rows[0]["namespace_absent_ratio"], "1/2")
+        self.assertEqual(audit_rows[0]["ref_files_checked"], "2")
+
+        with self.assertRaisesRegex(ValueError, "non_source_script=1"):
+            m.export_package(self.root, plan, self.root / "out_refs_strict", self.root / "host_refs_strict", guides_dir=guides_dir, strict_hygiene=True)
+
+        (guides_dir / "english-policy.csv").write_text(
+            "domain,key,source_sha256,content_type,semantic_class,translation_policy,locked_english_terms,identity_expected,reason,evidence,policy_status\n"
+            f"all,ST_Codex_Cherokee::Lore1,{m.digest(cher_src)},lore,cipher,keep_identity,,{cher_src},Cherokee cipher,ref,locked\n",
+            encoding="utf-8",
+        )
+        out_ok = self.root / "out_refs_ok"
+        mf_ok = m.export_package(self.root, plan, out_ok, self.root / "host_refs_ok", guides_dir=guides_dir, strict_hygiene=True)
+        self.assertEqual(mf_ok["hygiene_summary"]["non_source_script_gap_count"], 0)
+        self.assertEqual(mf_ok["hygiene_summary"]["untranslated_in_all_references_count"], 1)
+        self.assertFalse((out_ok / "guides" / "policy-gap-warnings.csv").exists())
+        self.assertTrue((out_ok / "guides" / "reference-untranslated-audit.csv").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

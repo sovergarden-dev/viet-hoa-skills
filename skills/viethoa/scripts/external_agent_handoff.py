@@ -14,6 +14,7 @@ import io
 import json
 import re
 import shutil
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,36 @@ STUB_PATTERNS = (
     re.compile(r"\[\s*Placeholder\s*\]", re.IGNORECASE),
 )
 _PUNCT_STRIP_RE = re.compile(r"[\s.!?…]+$")
+_LATIN_SCRIPTS = frozenset({"LATIN"})
+_CYRILLIC_SCRIPTS = frozenset({"CYRILLIC", "LATIN"})
+_ARABIC_SCRIPTS = frozenset({"ARABIC", "LATIN"})
+_HEBREW_SCRIPTS = frozenset({"HEBREW", "LATIN"})
+_DEVANAGARI_SCRIPTS = frozenset({"DEVANAGARI", "LATIN"})
+_SOURCE_LANGUAGE_SCRIPTS: dict[str, frozenset[str]] = {
+    **{
+        lang: _LATIN_SCRIPTS
+        for lang in (
+            "en", "vi", "fr", "de", "es", "it", "pt", "pl", "tr", "nl", "sv",
+            "no", "nb", "nn", "da", "fi", "cs", "sk", "hu", "ro", "id", "ms",
+            "tl", "hr", "sl", "et", "lv", "lt", "is", "ca", "eu", "gl", "cy",
+            "ga", "mt", "sq", "sw", "af",
+        )
+    },
+    **{lang: _CYRILLIC_SCRIPTS for lang in ("ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "mn", "tg")},
+    "ja": frozenset({"HIRAGANA", "KATAKANA", "CJK", "LATIN"}),
+    "zh": frozenset({"CJK", "BOPOMOFO", "LATIN"}),
+    "ko": frozenset({"HANGUL", "CJK", "LATIN"}),
+    "el": frozenset({"GREEK", "LATIN"}),
+    **{lang: _ARABIC_SCRIPTS for lang in ("ar", "fa", "ur")},
+    **{lang: _HEBREW_SCRIPTS for lang in ("he", "iw")},
+    "th": frozenset({"THAI", "LATIN"}),
+    **{lang: _DEVANAGARI_SCRIPTS for lang in ("hi", "mr", "ne", "sa")},
+}
+_MIN_NON_SOURCE_SCRIPT_LETTERS = 3
+_MIN_NON_SOURCE_SCRIPT_RATIO = 0.5
+_MIN_REFERENCE_FILES_FOR_ABSENCE_AUDIT = 2
+# Latin-1/Greek ordinal & sign codepoints categorized as Ll in Unicode should not skew script ratios.
+_SKIP_LETTER_CHARS = frozenset({"\u00aa", "\u00b5", "\u00ba"})
 
 
 def digest(data: str | bytes) -> str:
@@ -106,6 +137,322 @@ def _write_source_collisions_csv(out_dir: Path, collisions: list[dict[str, Any]]
                 col["source_preview"],
             ])
     return csv_path
+
+
+def _validate_english_policy_alignment(
+    guides_src: Path | None,
+    all_canonical_rows: dict[tuple[str, str], dict[str, str]],
+) -> set[tuple[str, str]]:
+    """Fail-closed check ensuring every guides/english-policy.csv (domain, key), sha256, and identity_expected matches canonical rows."""
+    policy_identities: set[tuple[str, str]] = set()
+    if guides_src is None:
+        return policy_identities
+    pol_path = guides_src / "english-policy.csv"
+    if not pol_path.is_file():
+        return policy_identities
+
+    with pol_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        headers = set(reader.fieldnames or ())
+        missing_cols = {"domain", "key", "translation_policy"} - headers
+        if missing_cols:
+            raise ValueError(f"english-policy.csv missing required columns: {sorted(missing_cols)}")
+        rows = list(reader)
+
+    if not rows:
+        return policy_identities
+
+    all_keys = {k for _, k in all_canonical_rows}
+    unmatched: list[str] = []
+    prefix_mismatch_hits = 0
+    sha_mismatches: list[str] = []
+    expected_mismatches: list[str] = []
+
+    for row in rows:
+        pol_dom = str(row.get("domain") or "").strip()
+        pol_key = str(row.get("key") or "")
+        pol_name = str(row.get("translation_policy") or "translate_full").strip()
+        pol_sha = str(row.get("source_sha256") or "").strip()
+        identity_expected = str(row.get("identity_expected") or "")
+
+        canon = all_canonical_rows.get((pol_dom, pol_key))
+        if canon is None:
+            unmatched.append(f"({pol_dom}, {pol_key})")
+            if f"{pol_dom}::{pol_key}" in all_keys:
+                prefix_mismatch_hits += 1
+            continue
+
+        if pol_sha and pol_sha != canon["source_sha256"]:
+            sha_mismatches.append(f"({pol_dom}, {pol_key})")
+        if pol_name == "keep_identity" and identity_expected != "" and identity_expected != canon["source"]:
+            expected_mismatches.append(f"({pol_dom}, {pol_key})")
+        if pol_name in {"keep_identity", "exclude_or_keep_technical"}:
+            policy_identities.add((pol_dom, pol_key))
+
+    if unmatched:
+        hint = ""
+        if prefix_mismatch_hits:
+            hint = (
+                f" Detected {prefix_mismatch_hits} domain::key prefix mismatch(es) "
+                "(e.g. canonical uses combined domain='all' with key='Domain::Key' while policy uses split domain/key). "
+                "Either configure mapping.domain_column on canonical CSV or align english-policy.csv (domain, key)."
+            )
+        raise ValueError(
+            f"english-policy.csv alignment failed: {len(unmatched)}/{len(rows)} row(s) not found in canonical table: "
+            f"{unmatched[:5]}.{hint}"
+        )
+    if sha_mismatches:
+        raise ValueError(f"english-policy.csv source_sha256 mismatch on {len(sha_mismatches)} row(s): {sha_mismatches[:5]}")
+    if expected_mismatches:
+        raise ValueError(
+            f"english-policy.csv identity_expected mismatch vs canonical source on {len(expected_mismatches)} row(s): {expected_mismatches[:5]}"
+        )
+    return policy_identities
+
+
+def _letter_script_family(ch: str) -> str | None:
+    """Return Unicode script prefix for non-modifier letter characters."""
+    if ch in _SKIP_LETTER_CHARS:
+        return None
+    cat = unicodedata.category(ch)
+    if not cat.startswith("L") or cat == "Lm":
+        return None
+    name = unicodedata.name(ch, "")
+    if not name:
+        return None
+    parts = name.split()
+    if parts[0] in {"FULLWIDTH", "HALFWIDTH"} and len(parts) >= 2:
+        return parts[1]
+    return parts[0]
+
+
+def _detect_non_source_script(
+    text: str,
+    protected_tokens: list[str],
+    source_language: str,
+) -> tuple[str, int, int] | None:
+    """Return (dominant_foreign_script, foreign_count, total_count) when non-source scripts dominate."""
+    primary_lang = re.split(r"[-_]", (source_language or "").strip().lower(), maxsplit=1)[0]
+    expected = _SOURCE_LANGUAGE_SCRIPTS.get(primary_lang)
+    if expected is None:
+        return None
+    cleaned = text
+    for tok in sorted(set(protected_tokens), key=len, reverse=True):
+        if tok:
+            cleaned = cleaned.replace(tok, " ")
+    counts: Counter[str] = Counter()
+    for ch in cleaned:
+        family = _letter_script_family(ch)
+        if family is not None:
+            counts[family] += 1
+    total = sum(counts.values())
+    if total <= 0:
+        return None
+    foreign = {sc: cnt for sc, cnt in counts.items() if sc not in expected}
+    foreign_total = sum(foreign.values())
+    if foreign_total >= _MIN_NON_SOURCE_SCRIPT_LETTERS and (foreign_total / total) >= _MIN_NON_SOURCE_SCRIPT_RATIO:
+        dominant = max(foreign.items(), key=lambda item: (item[1], item[0]))[0]
+        return (dominant, foreign_total, total)
+    return None
+
+
+def _load_reference_coverage(guides_src: Path | None) -> tuple[int, set[str]]:
+    """Collect keys having a non-empty translation in at least one guides/references/*.tsv file."""
+    if guides_src is None:
+        return (0, set())
+    refs_dir = guides_src / "references"
+    if not refs_dir.is_dir():
+        return (0, set())
+    tsv_files = sorted(p for p in refs_dir.glob("*.tsv") if p.is_file())
+    if len(tsv_files) < _MIN_REFERENCE_FILES_FOR_ABSENCE_AUDIT:
+        return (0, set())
+
+    translated_keys: set[str] = set()
+    for tsv_path in tsv_files:
+        with tsv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as stream:
+            reader = csv.DictReader(stream, delimiter="\t")
+            headers = reader.fieldnames or []
+            if len(headers) < 2:
+                continue
+            header_by_lower = {h.strip().lower(): h for h in headers if h}
+            key_col = next((header_by_lower[c] for c in ("uid", "key", "id") if c in header_by_lower), headers[0])
+            dom_col = header_by_lower.get("domain")
+            tgt_col = next((header_by_lower[c] for c in ("translation", "target", "text", "value") if c in header_by_lower), headers[-1])
+            if tgt_col == key_col:
+                continue
+            for row in reader:
+                k_val = str(row.get(key_col) or "").strip()
+                t_val = str(row.get(tgt_col) or "")
+                if not k_val or not t_val.strip():
+                    continue
+                translated_keys.add(k_val)
+                if dom_col:
+                    d_val = str(row.get(dom_col) or "").strip()
+                    if d_val and "::" not in k_val:
+                        translated_keys.add(f"{d_val}::{k_val}")
+    return (len(tsv_files), translated_keys)
+
+
+def _is_translated_in_references(task: dict[str, Any], translated_keys: set[str]) -> bool:
+    key = str(task.get("key") or "")
+    dom = str(task.get("domain") or "")
+    return (key in translated_keys) or (bool(dom) and f"{dom}::{key}" in translated_keys)
+
+
+def _scan_policy_gaps(
+    guides_src: Path | None,
+    out_dir: Path,
+    tasks: list[dict[str, Any]],
+    policy_identities: set[tuple[str, str]],
+    *,
+    source_language: str,
+    strict_hygiene: bool,
+) -> dict[str, int]:
+    """Detect unlisted locked ledger names, non-source-script rows, and all-reference-untranslated rows."""
+    locked_by_cf: dict[str, str] = {}
+    if guides_src is not None:
+        ledger_path = guides_src / "name-provenance-ledger.csv"
+        if ledger_path.is_file():
+            with ledger_path.open("r", encoding="utf-8-sig", newline="") as stream:
+                for row in csv.DictReader(stream):
+                    locked_flag = str(row.get("locked") or "").strip().lower()
+                    src_form = str(row.get("source_form") or "").strip()
+                    vi_form = str(row.get("vi_canonical_form") or "").strip()
+                    if locked_flag in {"true", "1", "yes"} and src_form and src_form == vi_form and any(ch.isalpha() for ch in src_form):
+                        locked_by_cf.setdefault(src_form.casefold(), src_form)
+
+    ref_file_count, ref_translated_keys = _load_reference_coverage(guides_src)
+    has_ref_audit = ref_file_count >= _MIN_REFERENCE_FILES_FOR_ABSENCE_AUDIT
+
+    ns_totals: Counter[str] = Counter()
+    ns_absent_counts: Counter[str] = Counter()
+    absent_flags: list[bool] = []
+    if has_ref_audit:
+        for task in tasks:
+            dom = str(task.get("domain") or "")
+            key = str(task.get("key") or "")
+            ns_prefix = key.split("::", 1)[0] if "::" in key else dom
+            ns_totals[ns_prefix] += 1
+            is_absent = not _is_translated_in_references(task, ref_translated_keys)
+            absent_flags.append(is_absent)
+            if is_absent:
+                ns_absent_counts[ns_prefix] += 1
+
+    blocking_gaps: list[dict[str, str]] = []
+    ledger_gap_count = 0
+    script_gap_count = 0
+    ref_untranslated_candidates: list[tuple[dict[str, Any], str]] = []
+
+    for idx, task in enumerate(tasks):
+        dk = (task["domain"], task["key"])
+        if dk in policy_identities:
+            continue
+        src = str(task.get("source") or "")
+        stripped = src.strip()
+        absent_in_refs = absent_flags[idx] if has_ref_audit else False
+        absent_label = f"true({ref_file_count}/{ref_file_count})" if absent_in_refs else ("false" if has_ref_audit else "")
+
+        matched_term = locked_by_cf.get(stripped.casefold()) if stripped else None
+        if matched_term:
+            ledger_gap_count += 1
+            blocking_gaps.append({
+                "domain": task["domain"],
+                "key": task["key"],
+                "source_sha256": str(task.get("source_sha256") or ""),
+                "source": src,
+                "matched_ledger_term": matched_term,
+                "detected_script": "",
+                "absent_in_all_references": absent_label,
+                "suggested_policy": "keep_identity",
+                "reason": "standalone_source_matches_locked_ledger_term_without_keep_identity",
+            })
+            continue
+
+        script_hit = _detect_non_source_script(src, list(task.get("protected_tokens") or []), source_language)
+        if script_hit is not None:
+            dom_script, foreign_cnt, total_cnt = script_hit
+            script_gap_count += 1
+            blocking_gaps.append({
+                "domain": task["domain"],
+                "key": task["key"],
+                "source_sha256": str(task.get("source_sha256") or ""),
+                "source": src,
+                "matched_ledger_term": "",
+                "detected_script": f"{dom_script}({foreign_cnt}/{total_cnt})",
+                "absent_in_all_references": absent_label,
+                "suggested_policy": "keep_identity",
+                "reason": "non_source_script_without_keep_identity",
+            })
+            continue
+
+        if absent_in_refs and stripped and any(ch.isalpha() for ch in stripped):
+            ns_prefix = task["key"].split("::", 1)[0] if "::" in task["key"] else task["domain"]
+            ref_untranslated_candidates.append((task, ns_prefix))
+
+    if ref_untranslated_candidates:
+        guides_dir = out_dir / "guides"
+        guides_dir.mkdir(parents=True, exist_ok=True)
+        audit_path = guides_dir / "reference-untranslated-audit.csv"
+        with audit_path.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(
+                stream,
+                fieldnames=[
+                    "domain",
+                    "key",
+                    "namespace_prefix",
+                    "namespace_absent_ratio",
+                    "source_sha256",
+                    "ref_files_checked",
+                    "source_preview",
+                    "reason",
+                ],
+            )
+            writer.writeheader()
+            for task, ns_prefix in ref_untranslated_candidates:
+                src = str(task.get("source") or "")
+                writer.writerow({
+                    "domain": task["domain"],
+                    "key": task["key"],
+                    "namespace_prefix": ns_prefix,
+                    "namespace_absent_ratio": f"{ns_absent_counts[ns_prefix]}/{ns_totals[ns_prefix]}",
+                    "source_sha256": str(task.get("source_sha256") or ""),
+                    "ref_files_checked": str(ref_file_count),
+                    "source_preview": src.replace("\n", "\\n")[:160],
+                    "reason": "untranslated_in_all_reference_files_review_for_keep_identity_or_new_source",
+                })
+
+    if blocking_gaps:
+        guides_dir = out_dir / "guides"
+        guides_dir.mkdir(parents=True, exist_ok=True)
+        warn_path = guides_dir / "policy-gap-warnings.csv"
+        with warn_path.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(
+                stream,
+                fieldnames=[
+                    "domain",
+                    "key",
+                    "source_sha256",
+                    "source",
+                    "matched_ledger_term",
+                    "detected_script",
+                    "absent_in_all_references",
+                    "suggested_policy",
+                    "reason",
+                ],
+            )
+            writer.writeheader()
+            writer.writerows(blocking_gaps)
+        if strict_hygiene:
+            raise ValueError(
+                f"strict_hygiene blocked export: {len(blocking_gaps)} row(s) lack keep_identity in english-policy.csv "
+                f"(locked_ledger={ledger_gap_count}, non_source_script={script_gap_count}; see {warn_path.name})"
+            )
+
+    return {
+        "unlisted_locked_identity_count": ledger_gap_count,
+        "non_source_script_gap_count": script_gap_count,
+        "untranslated_in_all_references_count": len(ref_untranslated_candidates),
+    }
 
 
 def _write_batches(
@@ -538,15 +885,11 @@ def _open_results_lines(res_file: Path) -> list[str]:
         return raw_bytes.decode("utf-8").splitlines()
 
 
-def read_canonical_table(
+def _parse_canonical_rows(
     csv_path: Path,
     mapping: dict[str, Any],
-) -> tuple[list[str], dict[str, dict[str, str]]]:
-    """Strict reader for canonical CSV files used by both export and validation.
-
-    Ensures headers are valid and unique, core columns are distinct and present,
-    no ragged rows exist, keys are non-empty and non-whitespace, and keys are unique.
-    """
+) -> tuple[list[str], str, list[dict[str, str]]]:
+    """Parse canonical CSV rows with strict header, ragged-row, key, and optional domain_column checks."""
     if not csv_path.is_file():
         raise ValueError(f"canonical CSV is missing: {csv_path}")
 
@@ -554,9 +897,12 @@ def read_canonical_table(
     src_col = str(mapping.get("source_column") or "").strip()
     tgt_col = str(mapping.get("target_column") or "").strip()
     state_col = str(mapping.get("state_column") or "").strip()
+    domain_col = str(mapping.get("domain_column") or "").strip()
     core_cols = [key_col, src_col, tgt_col, state_col]
     if not all(core_cols) or len(set(core_cols)) != 4:
         raise ValueError("core mapping columns must be 4 distinct non-empty column names")
+    if domain_col and domain_col in set(core_cols):
+        raise ValueError("domain_column must be distinct from key/source/target/state columns")
 
     raw_csv = csv_path.read_bytes()
     reader = csv.DictReader(io.StringIO(raw_csv.decode("utf-8-sig"), newline=""), strict=True)
@@ -564,11 +910,13 @@ def read_canonical_table(
     if len(set(headers)) != len(headers) or any(not h.strip() for h in headers):
         raise ValueError(f"duplicate or empty headers in {csv_path.name}")
 
-    for col in core_cols:
+    required_cols = core_cols + ([domain_col] if domain_col else [])
+    for col in required_cols:
         if col not in headers:
             raise ValueError(f"missing required column '{col}' in canonical CSV {csv_path.name}")
 
-    rows_by_key: dict[str, dict[str, str]] = {}
+    rows: list[dict[str, str]] = []
+    seen_identities: set[tuple[str, str] | str] = set()
     for row in reader:
         if None in row or any(v is None for v in row.values()):
             raise ValueError(f"ragged row in canonical CSV {csv_path.name}")
@@ -576,12 +924,46 @@ def read_canonical_table(
         k = row.get(key_col)
         if k is None or not str(k) or str(k).isspace():
             raise ValueError(f"empty or whitespace-only key in {csv_path.name}")
-        k = str(k)
-        if k in rows_by_key:
-            raise ValueError(f"duplicate key on disk in {csv_path.name}: {k}")
-        rows_by_key[k] = row
+        k_str = str(k)
 
-    return headers, rows_by_key
+        if domain_col:
+            d_val = row.get(domain_col)
+            if d_val is None or not str(d_val) or str(d_val).isspace():
+                raise ValueError(f"empty or whitespace-only domain in {csv_path.name} for key '{k_str}'")
+            ident: tuple[str, str] | str = (str(d_val).strip(), k_str)
+        else:
+            ident = k_str
+
+        if ident in seen_identities:
+            raise ValueError(f"duplicate key on disk in {csv_path.name}: {ident}")
+        seen_identities.add(ident)
+        rows.append(row)
+
+    return headers, domain_col, rows
+
+
+def read_canonical_table(
+    csv_path: Path,
+    mapping: dict[str, Any],
+) -> tuple[list[str], dict[str, dict[str, str]]]:
+    """Strict key-indexed reader for canonical CSV files used when table uses a fixed plan domain."""
+    key_col = str(mapping.get("key_column") or "").strip()
+    headers, domain_col, rows = _parse_canonical_rows(csv_path, mapping)
+    if domain_col:
+        raise ValueError("read_canonical_table requires fixed-domain mapping; use _read_canonical_table_by_domain when domain_column is set")
+    return headers, {str(row[key_col]): row for row in rows}
+
+
+def _read_canonical_table_by_domain(
+    csv_path: Path,
+    mapping: dict[str, Any],
+) -> tuple[list[str], dict[tuple[str, str], dict[str, str]]]:
+    """Strict (domain, key)-indexed reader for canonical CSV files specifying mapping.domain_column."""
+    key_col = str(mapping.get("key_column") or "").strip()
+    headers, domain_col, rows = _parse_canonical_rows(csv_path, mapping)
+    if not domain_col:
+        raise ValueError("mapping.domain_column is required for _read_canonical_table_by_domain")
+    return headers, {(str(row[domain_col]).strip(), str(row[key_col])): row for row in rows}
 
 
 def export_package(
@@ -673,6 +1055,7 @@ def export_package(
     seen_identities: set[tuple[str, str, str]] = set()
     seen_table_paths: dict[Path, str] = {}
     table_token_patterns: dict[str, str] = {}
+    all_canonical_rows: dict[tuple[str, str], dict[str, str]] = {}
 
     for table in tables:
         if not isinstance(table, dict):
@@ -681,7 +1064,10 @@ def export_package(
         domain = str(table.get("domain") or "").strip()
         rel_path = str(table.get("path") or "").strip()
         mapping = table.get("mapping")
-        if not tid or not domain or not rel_path or not isinstance(mapping, dict):
+        if not isinstance(mapping, dict):
+            raise ValueError("table translation_id, domain, path, and mapping required")
+        domain_col_cfg = str(mapping.get("domain_column") or "").strip()
+        if not tid or (not domain and not domain_col_cfg) or not rel_path:
             raise ValueError("table translation_id, domain, path, and mapping required")
 
         csv_path = (root / rel_path).resolve()
@@ -710,16 +1096,34 @@ def export_package(
             token_regex = re.compile(raw_pattern)
         except re.error as exc:
             raise ValueError(f"invalid token_pattern regex for table {tid}: {exc}") from exc
-        table_token_patterns[f"{tid}::{domain}"] = raw_pattern
+        if not domain_col_cfg:
+            table_token_patterns[f"{tid}::{domain}"] = raw_pattern
 
-        headers, rows_by_key = read_canonical_table(csv_path, mapping)
+        headers, parsed_domain_col, parsed_rows = _parse_canonical_rows(csv_path, mapping)
         if speaker_col and speaker_col not in headers:
             raise ValueError(f"missing speaker column '{speaker_col}' in {rel_path}")
         if notes_col and notes_col not in headers:
             raise ValueError(f"missing notes column '{notes_col}' in {rel_path}")
 
-        for k, row in rows_by_key.items():
-            identity = (tid, domain, k)
+        snapshot_mapping: dict[str, str] = {
+            "key_column": key_col,
+            "source_column": src_col,
+            "target_column": tgt_col,
+            "state_column": state_col,
+        }
+        if parsed_domain_col:
+            snapshot_mapping["domain_column"] = parsed_domain_col
+        if speaker_col:
+            snapshot_mapping["speaker_column"] = speaker_col
+        if notes_col:
+            snapshot_mapping["notes_column"] = notes_col
+
+        for row in parsed_rows:
+            k = str(row[key_col])
+            row_domain = str(row[parsed_domain_col]).strip() if parsed_domain_col else domain
+            if parsed_domain_col:
+                table_token_patterns.setdefault(f"{tid}::{row_domain}", raw_pattern)
+            identity = (tid, row_domain, k)
             if identity in seen_identities:
                 raise ValueError(f"duplicate task identity within export: {identity}")
             seen_identities.add(identity)
@@ -730,6 +1134,14 @@ def export_package(
 
             if state_val not in CANONICAL_STATES:
                 raise ValueError(f"unknown canonical state '{state_val}' for {identity}")
+
+            src_hash = digest(src_val)
+            tgt_hash = digest(tgt_val)
+            all_canonical_rows[(row_domain, k)] = {
+                "source": src_val,
+                "source_sha256": src_hash,
+                "state": state_val,
+            }
 
             # Scope filtering
             if scope == "exception":
@@ -743,9 +1155,6 @@ def export_package(
                 if state_val in {"translated", "reviewed"}:
                     continue
 
-            src_hash = digest(src_val)
-            tgt_hash = digest(tgt_val)
-
             # Extract protected tokens with multiplicity preserved (group(0) avoids capture group splits)
             extracted_tokens = [m.group(0) for m in token_regex.finditer(src_val)]
 
@@ -758,7 +1167,7 @@ def export_package(
             task_dict: dict[str, Any] = {
                 "package_id": package_id,
                 "translation_id": tid,
-                "domain": domain,
+                "domain": row_domain,
                 "key": k,
                 "source": src_val,
                 "source_sha256": src_hash,
@@ -768,7 +1177,7 @@ def export_package(
 
             # If re-dispatching an exception plan with row_policies, carry forward the policy directive
             if scope == "exception" and isinstance(plan.get("row_policies"), dict):
-                pol_key = f"{tid}::{domain}::{k}"
+                pol_key = f"{tid}::{row_domain}::{k}"
                 pol = plan["row_policies"].get(pol_key)
                 if pol and isinstance(pol, dict):
                     task_dict["exception_status"] = pol.get("exception_status", "exception")
@@ -777,21 +1186,9 @@ def export_package(
 
             tasks.append(task_dict)
 
-            # Record optional columns in mapping snapshot for fidelity on re-dispatch
-            snapshot_mapping: dict[str, str] = {
-                "key_column": key_col,
-                "source_column": src_col,
-                "target_column": tgt_col,
-                "state_column": state_col,
-            }
-            if speaker_col:
-                snapshot_mapping["speaker_column"] = speaker_col
-            if notes_col:
-                snapshot_mapping["notes_column"] = notes_col
-
             host_snapshot.append({
                 "translation_id": tid,
-                "domain": domain,
+                "domain": row_domain,
                 "key": k,
                 "path": rel_path,
                 "mapping": snapshot_mapping,
@@ -813,6 +1210,7 @@ def export_package(
     if not tasks:
         raise ValueError("no eligible tasks found for export under declared scope")
 
+    policy_identities = _validate_english_policy_alignment(guides_src, all_canonical_rows)
     hygiene = scan_pre_export_hygiene(tasks)
     if strict_hygiene and hygiene["stub_hit_count"] > 0:
         raise ValueError(
@@ -838,6 +1236,15 @@ def export_package(
                 shutil.copy2(item, target_guide)
 
     _write_source_collisions_csv(out_dir, hygiene["source_collisions"])
+    policy_gap_summary = _scan_policy_gaps(
+        guides_src,
+        out_dir,
+        tasks,
+        policy_identities,
+        source_language=source_language,
+        strict_hygiene=strict_hygiene,
+    )
+    hygiene.update(policy_gap_summary)
 
     batches_meta = None
     if batch:
@@ -912,6 +1319,9 @@ def export_package(
             "stub_hit_count": hygiene["stub_hit_count"],
             "curly_apostrophe_key_count": hygiene["curly_apostrophe_key_count"],
             "source_collision_groups": hygiene["source_collision_groups"],
+            "unlisted_locked_identity_count": hygiene["unlisted_locked_identity_count"],
+            "non_source_script_gap_count": hygiene["non_source_script_gap_count"],
+            "untranslated_in_all_references_count": hygiene["untranslated_in_all_references_count"],
         },
         "files_sha256": files_sha256,
     }
@@ -1042,13 +1452,20 @@ def validate_return(
         raise ValueError(".export-complete marker tasks_sha256 mismatch")
 
     # Read current canonical CSVs on disk strictly via shared reader
-    canonical_rows_on_disk: dict[str, dict[str, dict[str, str]]] = {}
+    canonical_rows_on_disk: dict[str, dict[Any, dict[str, str]]] = {}
+    path_uses_domain_col: dict[str, bool] = {}
     for rel_path, t_mapping in path_to_mapping.items():
         csv_path = (root / rel_path).resolve()
         if not csv_path.is_relative_to(root):
             raise ValueError(f"canonical CSV escapes workspace: {rel_path}")
-        _, rows_by_key = read_canonical_table(csv_path, t_mapping)
-        canonical_rows_on_disk[rel_path] = rows_by_key
+        if t_mapping.get("domain_column"):
+            _, rows_by_dk = _read_canonical_table_by_domain(csv_path, t_mapping)
+            canonical_rows_on_disk[rel_path] = rows_by_dk
+            path_uses_domain_col[rel_path] = True
+        else:
+            _, rows_by_key = read_canonical_table(csv_path, t_mapping)
+            canonical_rows_on_disk[rel_path] = rows_by_key
+            path_uses_domain_col[rel_path] = False
 
     candidates: dict[tuple[str, str, str], dict[str, Any]] = {}
     seen_return_identities: set[tuple[str, str, str]] = set()
@@ -1110,7 +1527,8 @@ def validate_return(
         # Verify against on-disk canonical CSV
         rel_path = task_meta["path"]
         on_disk_table = canonical_rows_on_disk.get(rel_path, {})
-        on_disk_row = on_disk_table.get(raw_k)
+        row_lookup_key: Any = (raw_dom, raw_k) if path_uses_domain_col.get(rel_path) else raw_k
+        on_disk_row = on_disk_table.get(row_lookup_key)
         if on_disk_row is None:
             errors.append(f"Line {line_no}: row missing from canonical CSV on disk: {identity}")
             continue
