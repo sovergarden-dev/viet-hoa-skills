@@ -35,6 +35,8 @@ Require an immutable handoff manifest containing:
 - ownership and uninstall policy;
 - runtime acceptance evidence tied to exact target hashes.
 
+Shared write/lock contract: `references/contracts/canonical-invariants-contract.md`.
+
 Refuse packaging when any payload is labeled preview, near-final, pending runtime QA, or blocked.
 
 ## Lazy-load contract

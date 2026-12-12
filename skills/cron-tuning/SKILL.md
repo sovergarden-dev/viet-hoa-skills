@@ -3,6 +3,7 @@ name: cron-tuning
 description: Use when starting or tuning translation cron workers.
 version: 1.6.0
 contract_version: "1.0.0"
+platforms: [windows, linux, macos]
 metadata:
   hermes:
     related_skills: [viethoa, bientaptay]
@@ -13,6 +14,8 @@ metadata:
 Apply at FIRST creation, not only after slow runs. Scope is the requested project. Historical evidence does not authorize modifying unrelated jobs.
 
 ## Safety
+
+Shared write/lock contract: `references/contracts/canonical-invariants-contract.md`.
 
 Preserve full keys, source, tokens, glossary/name policy, validator, checkpoint, OS lock, single writer, atomic commit and readback. Structural acceptance is not semantic review. Live game assets stay read-only. Pin the provider/model authorized for the specific project and verify the effective route. There is no blanket model-family prohibition; project-specific authorization still controls. Never reduce reasoning/review or change model silently for speed.
 

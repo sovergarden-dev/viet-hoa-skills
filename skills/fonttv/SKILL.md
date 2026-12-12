@@ -78,6 +78,7 @@ Khi chọn P1, đọc `references/p1-command-reference.md` cho CLI build/manifes
 
 ## References
 
+- `references/contracts/canonical-invariants-contract.md`: Hợp đồng bất biến ghi nguyên tử, khóa và rollback dùng chung.
 - `references/architecture.md`: Ba route representation, pipeline engine và capability matrix.
 - `references/quality-gates.md`: 13 gate kiểm định, thang proof level và semantic diff.
 - `references/custom-and-legacy-encoding.md`: Encoding contract, semantic tuple, remap và JSON adapter.

@@ -1,6 +1,6 @@
 ---
 name: bientaptay
-description: "Use when installing or using the BienTapTay Windows WPF app to review/edit authoritative localization CSV files."
+description: "Edit localization CSVs directly in the BienTapTay WPF app."
 version: 0.8.1
 contract_version: "1.0.0"
 author: rurus, Hermes Agent

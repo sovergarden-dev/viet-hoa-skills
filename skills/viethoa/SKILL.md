@@ -5,6 +5,7 @@ version: 2.25.0
 contract_version: "1.0.0"
 author: Hermes Agent, sovergarden-dev contributors
 license: MIT
+platforms: [windows, linux, macos]
 metadata:
   hermes:
     tags: [game-localization, vietnamese, unity, unreal, adobe-air, patch-packaging]
