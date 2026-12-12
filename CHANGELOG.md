@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-12
+
+### Added
+- **viethoa:** Added `mapping.domain_column` support in `skills/viethoa/scripts/external_agent_handoff.py` (`_parse_canonical_rows`, `_read_canonical_table_by_domain`, `export_package`, `validate_return`) so combined canonical CSVs can emit per-row domains instead of one fixed domain.
+- **viethoa:** Added pre-export `english-policy.csv` policy-gap scanning (`_scan_policy_gaps`, `_detect_non_source_script`, `_load_reference_coverage`) emitting `guides/policy-gap-warnings.csv` for unlisted locked `name-provenance-ledger.csv` standalone rows and non-source-script dominant rows (`>= 3` non-modifier letters and `>= 50%` outside `source_language` after stripping `protected_tokens`, blocking under `--strict-hygiene`) plus non-blocking `guides/reference-untranslated-audit.csv` with per-namespace absence ratios when `>= 2` `guides/references/*.tsv` files exist.
+- **viethoa:** Added 6 regression tests in `skills/viethoa/scripts/tests/test_external_agent_handoff.py` covering `domain_column`, misaligned `domain::key` rejection, `source_sha256`/`identity_expected` drift, locked ledger gaps, non-source-script detection (with modifier/homoglyph negative controls), and non-blocking reference-untranslated audit.
+
+### Changed
+- **viethoa & docs:** Updated `skills/viethoa/references/english-source-semantic-policy.md`, `skills/viethoa/references/preparation-completion-gate.md`, and `skills/viethoa/references/generic-external-agent-handoff.md` with Phase-0 foreign-script and all-references-untranslated namespace audit rules, and pointed the standalone `viethoa` download link in `README.md` to `1.3.2`.
+- **skills & dich:** Added `platforms: [windows, linux, macos]` metadata to `viethoa` and `cron-tuning`, linked `references/contracts/canonical-invariants-contract.md` in `buildpatch`, `cron-tuning`, and `fonttv`, shortened `bientaptay` frontmatter description, completed missing reference entries in `skills/viethoa/references/task-reference-map.md`, and switched `antigravity-skills/dich/SKILL.md` CLI examples to `python -B -X utf8`.
+
+### Fixed
+- **viethoa:** Added fail-closed `_validate_english_policy_alignment()` in `skills/viethoa/scripts/external_agent_handoff.py` to reject mismatched `(domain, key)` prefixes (such as split `domain`/`key` vs `all` + `Domain::Key`), `source_sha256` mismatches, and `identity_expected` mismatches before generating an outbound handoff package.
+
 ## [1.3.1] - 2026-11-29
 
 ### Added
