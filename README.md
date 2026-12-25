@@ -8,6 +8,8 @@
 
 Kho lưu trữ này chứa bộ 5 kỹ năng (skills) chuyên nghiệp, tự động hóa toàn diện quy trình chuyển ngữ và phát hành bản vá tiếng Việt cho các trò chơi trên PC (Steam / GOG / Epic) vận hành trên các engine phổ biến (Unity, Unreal Engine, Adobe AIR, Ren'Py, GameMaker, Telltale Tool).
 
+> **English Summary:** A modular 5-skill suite (`viethoa`, `cron-tuning`, `fonttv`, `bientaptay`, `buildpatch`) for [Hermes Agent](https://github.com/NousResearch/hermes-agent) that automates source-faithful, anti-domestication Vietnamese PC game localization (Unity, Unreal Engine, Adobe AIR, Ren'Py, GameMaker, Telltale Tool) with atomic CSV invariants, SDFAA font engineering, WPF editorial review, and transactional patch packaging. MIT licensed.
+
 ---
 
 ## 1. Triết lý Cốt lõi (Core Philosophy)
